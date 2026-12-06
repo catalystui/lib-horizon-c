@@ -77,6 +77,9 @@ enum {
     HORAPP_CONTEXT_GLFW_CLEAR_NOW = 0x0C,
     HORAPP_CONTEXT_GLFW_QUICK_RENDER_CONTROLS = 0x0D,
     HORAPP_CONTEXT_GLFW_TARGET = 0x0E,
+    HORAPP_CONTEXT_GLFW_QUICK_ON_DEMAND = 0x12,
+    HORAPP_CONTEXT_GLFW_TIMING_SET = 0x13,
+    HORAPP_CONTEXT_GLFW_TIMING_GET = 0x14,
     HORAPP_TARGET_PREPARE = 0x01,
     HORAPP_TARGET_SWAP = 0x02,
     HORAPP_TARGET_RETIRE = 0x03,
@@ -89,6 +92,7 @@ enum {
     HORAPP_TARGET_INSTALL = 0x0A,
     HORAPP_TARGET_ROLLBACK = 0x0B,
     HORAPP_TARGET_SLOT = 0x0C,
+
     HORAPP_COMMAND_UNAVAILABLE = 0x01,
     HORAPP_COMMAND_CANCELLED = 0x02,
     HORAPP_COMMAND_WAIT_ERROR = 0x03,
@@ -166,6 +170,8 @@ struct HORAPPLIB_APP {
     UINT height;
     BYTE red, green, blue, alpha;
     BOOL built_in_adapter;
+    BOOL on_demand;
+    BOOL frame_requested;
     BOOL exit_requested;
     BOOL stop;
     BOOL first_presented;
@@ -213,7 +219,7 @@ static BOOL render_ready_to_step(POINTERW context) {
     HORAPPLIB_APP* app = (HORAPPLIB_APP*) context;
     if (app->stop) return TRUE;
     if (app->first_frame != 0 && app->first_presented && !app->first_notified) return app->shown;
-    return app->pending != 0 || (app->width != 0 && app->height != 0) ? TRUE : FALSE;
+    return app->pending != 0 || (app->width != 0 && app->height != 0 && (!app->on_demand || app->frame_requested)) ? TRUE : FALSE;
 }
 
 static BOOL render_has_work(POINTERW context) {
@@ -255,6 +261,7 @@ static void render_frames(HORAPPLIB_APP* app, void* renderer, RESULT* selected) 
             app->pending = 0;
             request->taken = TRUE;
         }
+        if (app->on_demand && status_code_is_success(step.status) && !notify_first && !stop && request == 0) app->frame_requested = FALSE;
         UINT width = app->width;
         UINT height = app->height;
         cattr_monitor_unlock(&app->monitor);
@@ -439,6 +446,7 @@ static void run_owner(HORAPPLIB_APP* app, RESULT* selected) {
         if (!stop && frame_window == app->frame_window && (app->width != width || app->height != height)) {
             app->width = width;
             app->height = height;
+            if (app->on_demand) app->frame_requested = TRUE;
             cattr_monitor_notify_all(&app->monitor);
         }
         cattr_monitor_unlock(&app->monitor);
@@ -545,7 +553,7 @@ static void release_composed(HORAPPLIB_APP* app, RESULT* selected, INT* exit_cod
     }
 }
 
-static CATALYST_RESULT run_composed(const HORAPPLIB_COMPOSITION* composition, HORAPPLIB_APP_RUN run, HORAPPLIB_APP_FIRST_FRAME first_frame, void* context, CATALYST_INT* exit_code, CONTEXT_CODE method, BOOL built_in_adapter) {
+static CATALYST_RESULT run_composed(const HORAPPLIB_COMPOSITION* composition, HORAPPLIB_APP_RUN run, HORAPPLIB_APP_FIRST_FRAME first_frame, void* context, CATALYST_INT* exit_code, CONTEXT_CODE method, BOOL built_in_adapter, BOOL on_demand) {
     *exit_code = 0;
     RESULT selected(STATUS_CODE_SUCCESS, method, 0, 0);
     POINTERW memory;
@@ -559,13 +567,14 @@ static CATALYST_RESULT run_composed(const HORAPPLIB_COMPOSITION* composition, HO
     app->first_frame = first_frame;
     app->context = context;
     app->built_in_adapter = built_in_adapter;
+    app->on_demand = on_demand;
     if (start_composed(app, &selected)) run_owner(app, &selected);
     release_composed(app, &selected, exit_code);
     return selected;
 }
 
 CATALYST_RESULT horapp_run_composed(const HORAPPLIB_COMPOSITION* composition, HORAPPLIB_APP_RUN run, HORAPPLIB_APP_FIRST_FRAME first_frame, void* context, CATALYST_INT* exit_code) {
-    return run_composed(composition, run, first_frame, context, exit_code, HORAPP_CONTEXT_COMPOSED, FALSE);
+    return run_composed(composition, run, first_frame, context, exit_code, HORAPP_CONTEXT_COMPOSED, FALSE, FALSE);
 }
 
 struct RENDER_WAIT {
@@ -907,9 +916,10 @@ static void glfw_set_frame_size(GLFW_OPENGL_ADAPTER* adapter, UINT width, UINT h
 static CATALYST_RESULT glfw_frame(void* renderer, UINT width, UINT height, BOOL* presented, NUINT* wait_milliseconds) {
     GLFW_OPENGL_ADAPTER* adapter = (GLFW_OPENGL_ADAPTER*) renderer;
     glfw_set_frame_size(adapter, width, height);
-    const CATALYST_RESULT step = lumgl_renderer_step(&adapter->renderer, glfw_render_color(adapter->app));
+    const LUMRDLIB_PIXEL color = glfw_render_color(adapter->app);
+    const CATALYST_RESULT step = adapter->app->on_demand ? lumgl_renderer_render(&adapter->renderer, color) : lumgl_renderer_step(&adapter->renderer, color);
     *presented = adapter->presented;
-    *wait_milliseconds = step.status == STATUS_CODE_SUCCESS_NOOP ? glfw_renderer_wait(&adapter->renderer) : 0;
+    *wait_milliseconds = !adapter->app->on_demand && step.status == STATUS_CODE_SUCCESS_NOOP ? glfw_renderer_wait(&adapter->renderer) : 0;
     return glfw_result(step, HORAPP_GLFW_FRAME);
 }
 
@@ -965,7 +975,7 @@ CATALYST_RESULT horapp_glfw_opengl_adapter_free(HORAPPLIB_GLFW_OPENGL_ADAPTER* a
     return selected;
 }
 
-static CATALYST_RESULT glfw_opengl_run(const HORAPPLIB_GLFW_OPENGL_OPTIONS* options, const LUMGLLIB_LAYER* layers, NUINT count, NUINT layer_capacity, LUMGLLIB_LAYER_ERROR diagnostics, POINTERW diagnostic_context, HORAPPLIB_GLFW_QUICK_RUN quick_run, HORAPPLIB_GLFW_QUICK_FIRST_FRAME first_frame, POINTERW context, INT* exit_code, CONTEXT_CODE method) {
+static CATALYST_RESULT glfw_opengl_run(const HORAPPLIB_GLFW_OPENGL_OPTIONS* options, const LUMGLLIB_LAYER* layers, NUINT count, NUINT layer_capacity, LUMGLLIB_LAYER_ERROR diagnostics, POINTERW diagnostic_context, HORAPPLIB_GLFW_QUICK_RUN quick_run, HORAPPLIB_GLFW_QUICK_FIRST_FRAME first_frame, POINTERW context, INT* exit_code, CONTEXT_CODE method, BOOL on_demand) {
     *exit_code = 0;
     if (layer_capacity > CATALYST_NUINT_MAX / (NUINT) sizeof(LUMGLLIB_LAYER)) return RESULT(STATUS_CODE_ERROR_BUFFER_OVERFLOW, method, HORAPP_GLFW_LAYER_CAPACITY, 0);
     GLFW_OPENGL_ADAPTER adapter = GLFW_OPENGL_ADAPTER();
@@ -981,17 +991,17 @@ static CATALYST_RESULT glfw_opengl_run(const HORAPPLIB_GLFW_OPENGL_OPTIONS* opti
 
     HORAPPLIB_COMPOSITION roles = glfw_roles(&adapter);
     if (quick_run != 0) roles.serialize_native = TRUE;
-    return run_composed(&roles, quick_run != 0 ? glfw_run_callback : 0, first_frame != 0 ? glfw_first_frame_callback : 0, &adapter, exit_code, method, TRUE);
+    return run_composed(&roles, quick_run != 0 ? glfw_run_callback : 0, first_frame != 0 ? glfw_first_frame_callback : 0, &adapter, exit_code, method, TRUE, on_demand);
 }
 
 CATALYST_RESULT horapp_glfw_opengl_run(const HORAPPLIB_GLFW_OPENGL_OPTIONS* options) {
     INT exit_code;
-    return glfw_opengl_run(options, 0, 0, 0, 0, 0, 0, 0, 0, &exit_code, HORAPP_CONTEXT_GLFW_OPENGL_RUN);
+    return glfw_opengl_run(options, 0, 0, 0, 0, 0, 0, 0, 0, &exit_code, HORAPP_CONTEXT_GLFW_OPENGL_RUN, FALSE);
 }
 
 CATALYST_RESULT horapp_glfw_opengl_run_with_layers(const HORAPPLIB_GLFW_OPENGL_OPTIONS* options, const LUMGLLIB_LAYER* layers, CATALYST_NUINT count, LUMGLLIB_LAYER_ERROR diagnostics, void* diagnostic_context) {
     INT exit_code;
-    return glfw_opengl_run(options, layers, count, count, diagnostics, diagnostic_context, 0, 0, 0, &exit_code, HORAPP_CONTEXT_GLFW_OPENGL_RUN_WITH_LAYERS);
+    return glfw_opengl_run(options, layers, count, count, diagnostics, diagnostic_context, 0, 0, 0, &exit_code, HORAPP_CONTEXT_GLFW_OPENGL_RUN_WITH_LAYERS, FALSE);
 }
 
 CATALYST_RESULT horapp_glfw_opengl_quick_run(const HORAPPLIB_GLFW_OPENGL_OPTIONS* options, HORAPPLIB_GLFW_QUICK_RUN run, void* context, CATALYST_INT* exit_code) {
@@ -999,11 +1009,15 @@ CATALYST_RESULT horapp_glfw_opengl_quick_run(const HORAPPLIB_GLFW_OPENGL_OPTIONS
 }
 
 CATALYST_RESULT horapp_glfw_opengl_quick_run_with_first_frame(const HORAPPLIB_GLFW_OPENGL_OPTIONS* options, HORAPPLIB_GLFW_QUICK_RUN run, HORAPPLIB_GLFW_QUICK_FIRST_FRAME first_frame, void* context, CATALYST_INT* exit_code) {
-    return glfw_opengl_run(options, 0, 0, 0, 0, 0, run, first_frame, context, exit_code, HORAPP_CONTEXT_GLFW_OPENGL_QUICK_RUN);
+    return glfw_opengl_run(options, 0, 0, 0, 0, 0, run, first_frame, context, exit_code, HORAPP_CONTEXT_GLFW_OPENGL_QUICK_RUN, FALSE);
 }
 
 CATALYST_RESULT horapp_glfw_opengl_quick_run_with_renderer_controls(const HORAPPLIB_GLFW_OPENGL_OPTIONS* options, CATALYST_NUINT layer_capacity, HORAPPLIB_GLFW_QUICK_RUN run, HORAPPLIB_GLFW_QUICK_FIRST_FRAME first_frame, void* context, CATALYST_INT* exit_code) {
-    return glfw_opengl_run(options, 0, 0, layer_capacity, 0, 0, run, first_frame, context, exit_code, HORAPP_CONTEXT_GLFW_QUICK_RENDER_CONTROLS);
+    return glfw_opengl_run(options, 0, 0, layer_capacity, 0, 0, run, first_frame, context, exit_code, HORAPP_CONTEXT_GLFW_QUICK_RENDER_CONTROLS, FALSE);
+}
+
+CATALYST_RESULT horapp_glfw_opengl_quick_run_on_demand(const HORAPPLIB_GLFW_OPENGL_OPTIONS* options, CATALYST_NUINT layer_capacity, HORAPPLIB_GLFW_QUICK_RUN run, HORAPPLIB_GLFW_QUICK_FIRST_FRAME first_frame, void* context, CATALYST_INT* exit_code) {
+    return glfw_opengl_run(options, 0, 0, layer_capacity, 0, 0, run, first_frame, context, exit_code, HORAPP_CONTEXT_GLFW_QUICK_ON_DEMAND, TRUE);
 }
 
 static CATALYST_RESULT glfw_register_command(void* renderer, void* context, UINT, UINT, BOOL*) {
@@ -1156,6 +1170,7 @@ static CATALYST_RESULT glfw_swap_target(void* renderer, void* context, UINT, UIN
     glfw_set_frame_size(adapter, change->width, change->height);
     cattr_monitor_lock(&adapter->app->monitor);
     adapter->app->frame_window = change->window;
+    if (adapter->app->on_demand) adapter->app->frame_requested = change->window != 0 ? TRUE : FALSE;
     adapter->app->width = change->width;
     adapter->app->height = change->height;
     cattr_monitor_notify_all(&adapter->app->monitor);
@@ -1193,6 +1208,35 @@ CATALYST_RESULT horapp_glfw_quick_set_target(HORAPPLIB_GLFW_QUICK_APP* borrowed,
     }
     return glfw_target_result(STATUS_CODE_SUCCESS, HORAPP_TARGET_SUCCESS);
 }
+
+#if CATALYST_SUPPORTS_DOUBLE
+static CATALYST_RESULT glfw_set_average_timing_command(void* renderer, void* context, UINT, UINT, BOOL*) {
+    lumgl_renderer_set_average_timing(&((GLFW_OPENGL_ADAPTER*) renderer)->renderer, *(const BOOL*) context);
+    return RESULT(STATUS_CODE_SUCCESS, HORAPP_CONTEXT_GLFW_TIMING_SET, 0, 0);
+}
+
+struct GLFW_AVERAGE_TIMING {
+    DOUBLE* average_ticks;
+    ULONG* frequency;
+};
+
+static CATALYST_RESULT glfw_get_average_timing_command(void* renderer, void* context, UINT, UINT, BOOL*) {
+    GLFW_AVERAGE_TIMING* request = (GLFW_AVERAGE_TIMING*) context;
+    lumgl_renderer_get_average_timing(&((GLFW_OPENGL_ADAPTER*) renderer)->renderer, request->average_ticks, request->frequency);
+    return RESULT(STATUS_CODE_SUCCESS, HORAPP_CONTEXT_GLFW_TIMING_GET, 0, 0);
+}
+
+CATALYST_RESULT horapp_glfw_quick_set_average_timing(HORAPPLIB_GLFW_QUICK_APP* app, CATALYST_BOOL enabled) {
+    return glfw_forward_command(app, glfw_set_average_timing_command, &enabled, HORAPP_CONTEXT_GLFW_TIMING_SET);
+}
+
+CATALYST_RESULT horapp_glfw_quick_get_average_timing(HORAPPLIB_GLFW_QUICK_APP* app, CATALYST_DOUBLE* average_ticks, CATALYST_ULONG* frequency) {
+    *average_ticks = (DOUBLE) 0;
+    *frequency = 0;
+    GLFW_AVERAGE_TIMING request = { average_ticks, frequency };
+    return glfw_forward_command(app, glfw_get_average_timing_command, &request, HORAPP_CONTEXT_GLFW_TIMING_GET);
+}
+#endif
 
 const struct CRYWNLIB_WINDOW* horapp_glfw_quick_get_window(const HORAPPLIB_GLFW_QUICK_APP* app) {
     return (const CRYWNLIB_WINDOW*) ((const HORAPPLIB_APP*) app)->window;

@@ -78,6 +78,10 @@ namespace catalyst {
         return ::horapp_glfw_opengl_quick_run_with_renderer_controls(options, layer_capacity, run, first_frame, context, exit_code);
     }
 
+    inline RESULT glfw_opengl_quick_run_on_demand(const GLFW_OPENGL_OPTIONS* options, NUINT layer_capacity, GLFW_QUICK_RUN run, GLFW_QUICK_FIRST_FRAME first_frame, void* context, INT* exit_code) {
+        return ::horapp_glfw_opengl_quick_run_on_demand(options, layer_capacity, run, first_frame, context, exit_code);
+    }
+
     inline RESULT glfw_quick_register_layer(GLFW_QUICK_APP* app, const ::LUMGLLIB_LAYER* layer) {
         return ::horapp_glfw_quick_register_layer(app, layer);
     }
@@ -97,6 +101,17 @@ namespace catalyst {
     inline RESULT glfw_quick_set_target(GLFW_QUICK_APP* app, const ::CRYWNLIB_WINDOW* window) {
         return ::horapp_glfw_quick_set_target(app, window);
     }
+
+
+#if CATALYST_SUPPORTS_DOUBLE
+    inline RESULT glfw_quick_set_average_timing(GLFW_QUICK_APP* app, BOOL enabled) {
+        return ::horapp_glfw_quick_set_average_timing(app, enabled);
+    }
+
+    inline RESULT glfw_quick_get_average_timing(GLFW_QUICK_APP* app, DOUBLE* average_ticks, ULONG* frequency) {
+        return ::horapp_glfw_quick_get_average_timing(app, average_ticks, frequency);
+    }
+#endif
 
     inline const ::CRYWNLIB_WINDOW* glfw_quick_get_window(const GLFW_QUICK_APP* app) {
         return ::horapp_glfw_quick_get_window(app);

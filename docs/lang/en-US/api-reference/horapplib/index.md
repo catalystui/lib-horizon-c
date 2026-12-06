@@ -70,11 +70,14 @@ With composition enabled, `horapp_headless_run` captures the owner thread withou
 - [horapp_glfw_opengl_quick_run](#horapp_glfw_opengl_quick_run)
 - [horapp_glfw_opengl_quick_run_with_first_frame](#horapp_glfw_opengl_quick_run_with_first_frame)
 - [horapp_glfw_opengl_quick_run_with_renderer_controls](#horapp_glfw_opengl_quick_run_with_renderer_controls)
+- [horapp_glfw_opengl_quick_run_on_demand](#horapp_glfw_opengl_quick_run_on_demand)
 - [horapp_glfw_quick_register_layer](#horapp_glfw_quick_register_layer)
 - [horapp_glfw_quick_unregister_layer](#horapp_glfw_quick_unregister_layer)
 - [horapp_glfw_quick_render](#horapp_glfw_quick_render)
 - [horapp_glfw_quick_clear](#horapp_glfw_quick_clear)
 - [horapp_glfw_quick_set_target](#horapp_glfw_quick_set_target)
+- [horapp_glfw_quick_set_average_timing](#horapp_glfw_quick_set_average_timing)
+- [horapp_glfw_quick_get_average_timing](#horapp_glfw_quick_get_average_timing)
 - [horapp_glfw_quick_get_window](#horapp_glfw_quick_get_window)
 - [horapp_glfw_quick_get_framebuffer_size](#horapp_glfw_quick_get_framebuffer_size)
 - [horapp_glfw_quick_set_clear_color](#horapp_glfw_quick_set_clear_color)
@@ -799,6 +802,25 @@ CATALYST_RESULT horapp_glfw_opengl_quick_run_with_renderer_controls(const HORAPP
 
 **C++ equivalent:** `glfw_opengl_quick_run_with_renderer_controls`
 
+### horapp_glfw_opengl_quick_run_on_demand
+
+Runs QuickWindow with fixed live-layer capacity and no continuous frame loop. A nonzero startup framebuffer, a new attached target, and subsequent drawable framebuffer changes request a frame. Size changes can coalesce before a frame begins. The render worker waits when idle; the owner continues pumping window events. The body can render explicitly with [horapp_glfw_quick_render](#horapp_glfw_quick_render). Requested frames bypass the frame-rate cap and retain the VSync option. Existing runners and the meaning of a zero frame-rate cap are unchanged.
+
+```c
+CATALYST_RESULT horapp_glfw_opengl_quick_run_on_demand(const HORAPPLIB_GLFW_OPENGL_OPTIONS* options, CATALYST_NUINT layer_capacity, HORAPPLIB_GLFW_QUICK_RUN run, HORAPPLIB_GLFW_QUICK_FIRST_FRAME first_frame, void* context, CATALYST_INT* exit_code);
+```
+
+**Parameters:**  
+`options`: The borrowed window, clear-color, and VSync options.  
+`layer_capacity`: The number of dynamic layer slots; zero disables layer storage.  
+`run`: Optional app-body callback on the application worker.  
+`first_frame`: Optional one-shot callback on the render worker after the primary shows.  
+`context`: Borrowed user data for both callbacks through shutdown.  
+`exit_code`: Required output for the application exit code.
+**Context:** `0x12`  
+**Results:** As for [horapp_glfw_opengl_quick_run_with_renderer_controls](#horapp_glfw_opengl_quick_run_with_renderer_controls).  
+**C++ equivalent:** `glfw_opengl_quick_run_on_demand`
+
 ### horapp_glfw_quick_register_layer
 
 Use only in the QuickWindow body. Copies the layer record and borrows its context until successful removal or the end of the run. Registering the same callback and context again is a successful no-op; registering a new layer beyond reserved capacity fails without changing the order. Context `0x09` forwards the [render command operation](#horapp_app_run_renderer_command), status and detail.
@@ -862,6 +884,41 @@ Synchronously replaces or detaches the renderer's target. Requests run after the
 | `0xSS0E01DD` | Owner dispatch, framebuffer or loan failure | Preparing the replacement. Existing target remains selected. | Applicable dependency detail. |
 | `0xSS0E02DD` | Renderer dispatch, binding or surface failure | Switching the surface. A failed candidate binding or installation restores the old binding; if restoration fails, Horizon requests shutdown. | Applicable dependency detail. |
 | `0xSS0E03DD` | Owner dispatch or loan failure | Retiring an alternate loan. Horizon retains it for cleanup and requests shutdown if the target had been changed. | Applicable dependency detail. |
+
+### horapp_glfw_quick_set_average_timing
+
+Sets optional average frame timing on the active renderer. Only the QuickWindow body may call this function. Timing defaults to disabled. Enabling after a disable starts a fresh interval. No frame is requested by changing this setting.
+
+<span data-heading-badge="CATALYST_SUPPORTS_DOUBLE" data-heading-badge-background="#b4232c" data-heading-badge-color="#ffffff" title="Requires CATALYST_SUPPORTS_DOUBLE to be 1"></span>
+
+```c
+CATALYST_RESULT horapp_glfw_quick_set_average_timing(HORAPPLIB_GLFW_QUICK_APP* app, CATALYST_BOOL enabled);
+```
+
+**Parameters:** 
+- `app`: The live QuickWindow application borrowed by its body.
+- `enabled`: Whether the renderer should collect the optional timing.  
+**Context:** `0x13`  
+**Results:** Forwards the outcome and operation of [horapp_app_run_renderer_command](#horapp_app_run_renderer_command).  
+**C++ equivalent:** `glfw_quick_set_average_timing`
+
+### horapp_glfw_quick_get_average_timing
+
+Reads the renderer’s average frame duration as fractional clock ticks. Only the QuickWindow body may call this function. Before a complete interval, when timing is disabled, or if dispatch fails, both outputs are zero. A positive frequency denotes a valid duration, including zero elapsed ticks. Target replacement resets the interval.
+
+<span data-heading-badge="CATALYST_SUPPORTS_DOUBLE" data-heading-badge-background="#b4232c" data-heading-badge-color="#ffffff" title="Requires CATALYST_SUPPORTS_DOUBLE to be 1"></span>
+
+```c
+CATALYST_RESULT horapp_glfw_quick_get_average_timing(HORAPPLIB_GLFW_QUICK_APP* app, CATALYST_DOUBLE* average_ticks, CATALYST_ULONG* frequency);
+```
+
+**Parameters:** 
+- `app`: The live QuickWindow application borrowed by its body.
+- `average_ticks`: Output for the average elapsed ticks.
+- `frequency`: Output for clock ticks per second.  
+**Context:** `0x14`  
+**Results:** Forwards the outcome and operation of [horapp_app_run_renderer_command](#horapp_app_run_renderer_command).  
+**C++ equivalent:** `glfw_quick_get_average_timing`
 
 ### horapp_glfw_quick_get_window
 

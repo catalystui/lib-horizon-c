@@ -148,6 +148,9 @@ HORAPPLIB_API CATALYST_RESULT horapp_glfw_opengl_quick_run_with_first_frame(cons
 /** Runs QuickWindow with application-thread render controls and bounded dynamic layer storage. */
 HORAPPLIB_API CATALYST_RESULT horapp_glfw_opengl_quick_run_with_renderer_controls(const HORAPPLIB_GLFW_OPENGL_OPTIONS* options, CATALYST_NUINT layer_capacity, HORAPPLIB_GLFW_QUICK_RUN run, HORAPPLIB_GLFW_QUICK_FIRST_FRAME first_frame, void* context, CATALYST_INT* exit_code);
 
+/** Runs GLFW/OpenGL QuickWindow with on-demand frame scheduling. */
+HORAPPLIB_API CATALYST_RESULT horapp_glfw_opengl_quick_run_on_demand(const HORAPPLIB_GLFW_OPENGL_OPTIONS* options, CATALYST_NUINT layer_capacity, HORAPPLIB_GLFW_QUICK_RUN run, HORAPPLIB_GLFW_QUICK_FIRST_FRAME first_frame, void* context, CATALYST_INT* exit_code);
+
 /** Synchronously appends a layer to the active renderer from the QuickWindow body. */
 HORAPPLIB_API CATALYST_RESULT horapp_glfw_quick_register_layer(HORAPPLIB_GLFW_QUICK_APP* app, const LUMGLLIB_LAYER* layer);
 
@@ -162,6 +165,14 @@ HORAPPLIB_API CATALYST_RESULT horapp_glfw_quick_clear(HORAPPLIB_GLFW_QUICK_APP* 
 
 /** Selects a borrowed GLFW OpenGL window as the QuickWindow render target or detaches the renderer. */
 HORAPPLIB_API CATALYST_RESULT horapp_glfw_quick_set_target(HORAPPLIB_GLFW_QUICK_APP* app, const struct CRYWNLIB_WINDOW* window);
+
+#if CATALYST_SUPPORTS_DOUBLE
+/** Enables or disables frame timing from the QuickWindow body. */
+HORAPPLIB_API CATALYST_RESULT horapp_glfw_quick_set_average_timing(HORAPPLIB_GLFW_QUICK_APP* app, CATALYST_BOOL enabled);
+
+/** Retrieves average frame ticks and clock frequency from the QuickWindow body. */
+HORAPPLIB_API CATALYST_RESULT horapp_glfw_quick_get_average_timing(HORAPPLIB_GLFW_QUICK_APP* app, CATALYST_DOUBLE* average_ticks, CATALYST_ULONG* frequency);
+#endif
 
 /** Borrows the Crystal window for passive inspection during a QuickWindow callback. */
 HORAPPLIB_API const struct CRYWNLIB_WINDOW* horapp_glfw_quick_get_window(const HORAPPLIB_GLFW_QUICK_APP* app);

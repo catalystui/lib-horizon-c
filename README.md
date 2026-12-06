@@ -22,7 +22,7 @@ Horizon builds on [CatalystUI Core](https://github.com/catalystui/lib-core-c) an
 ## Development Status
 
 > [!NOTE]
-> Horizon is in early development (1.0.0-alpha.1). The CMake scaffold and Core dependency are in place. There are no Horizon APIs, library binaries, or prebuilt packages yet.
+> Horizon is in early development (1.0.0-alpha.1). The application lifecycle module runs one hidden window through first presentation and reverse-order teardown. Static and shared libraries are available from source; no prebuilt packages are provided.
 
 See the [documentation](docs/lang/en-US/index.md), [design assumptions](docs/lang/en-US/assumptions/index.md), and [API reference](docs/lang/en-US/api-reference/index.md).
 

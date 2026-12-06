@@ -35,4 +35,34 @@ if(NOT TARGET Catalyst::catalyst)
     message(FATAL_ERROR "Horizon requires the Core target Catalyst::catalyst.")
 endif()
 
-# Module targets and their specific Core dependencies will be defined here.
+add_library(horapplib_static STATIC)
+add_library(horapplib_shared SHARED)
+configure_target(
+    NAME horapp
+    TARGETS horapplib_static horapplib_shared
+    SOURCES src/horapplib.cpp
+)
+foreach(TARGET_NAME horapplib_static horapplib_shared)
+    target_include_directories(${TARGET_NAME} PUBLIC "${PROJECT_SOURCE_DIR}/include")
+    target_link_libraries(${TARGET_NAME} PUBLIC Catalyst::catalyst)
+endforeach()
+target_compile_definitions(horapplib_shared PRIVATE HORAPPLIB_EXPORTS INTERFACE HORAPPLIB_USE_DLL)
+add_library(Catalyst::horapp_static ALIAS horapplib_static)
+add_library(Catalyst::horapp_shared ALIAS horapplib_shared)
+
+option(CATALYST_HORIZON_BUILD_GLFW_OPENGL "Build the GLFW/OpenGL application adapter" OFF)
+if(CATALYST_HORIZON_BUILD_GLFW_OPENGL)
+    if(NOT (TARGET_PLATFORM_LINUX AND TARGET_ARCHITECTURE STREQUAL "x64") AND NOT (TARGET_PLATFORM_DARWIN AND TARGET_ARCHITECTURE STREQUAL "arm64"))
+        message(FATAL_ERROR "The Horizon GLFW/OpenGL application adapter supports Linux x64 and macOS arm64.")
+    endif()
+    foreach(KIND static shared)
+        if(NOT TARGET Catalyst::crywn_glfw3_${KIND} OR NOT TARGET Catalyst::lumgllib_${KIND} OR NOT TARGET Catalyst::cattr_${KIND} OR NOT TARGET Catalyst::catmm_${KIND})
+            message(FATAL_ERROR "Enable and provide Crystal GLFW, Lumen OpenGL, and Core threading and memory targets before adding Horizon.")
+        endif()
+        target_compile_definitions(horapplib_${KIND} PUBLIC HORAPPLIB_GLFW_OPENGL=1)
+        if(TARGET_PLATFORM_DARWIN)
+            target_compile_definitions(horapplib_${KIND} PRIVATE HORAPPLIB_SERIALIZE_GLFW_CONTEXT=1)
+        endif()
+        target_link_libraries(horapplib_${KIND} PUBLIC Catalyst::lumgllib_${KIND} PRIVATE Catalyst::crywn_glfw3_${KIND} Catalyst::cattr_${KIND} Catalyst::catmm_${KIND})
+    endforeach()
+endif()

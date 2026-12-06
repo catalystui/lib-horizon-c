@@ -40,7 +40,7 @@ add_library(horapplib_shared SHARED)
 configure_target(
     NAME horapp
     TARGETS horapplib_static horapplib_shared
-    SOURCES src/horapplib.cpp
+    SOURCES src/horapplib.cpp src/horapphost.cpp
 )
 foreach(TARGET_NAME horapplib_static horapplib_shared)
     target_include_directories(${TARGET_NAME} PUBLIC "${PROJECT_SOURCE_DIR}/include")

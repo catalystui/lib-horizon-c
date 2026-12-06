@@ -2,8 +2,8 @@
 
 Runs the lifecycle of a single-window application with caller-provided operations.
 
-**C header:** `horapplib.h`  
-**C++ header:** `horapplib.hpp`  
+**C headers:** `horapplib.h`, `horapphost.h`\
+**C++ headers:** `horapplib.hpp`, `horapphost.hpp`\
 **C++ namespace:** `catalyst`  
 **Library:** `horapp`  
 **Dependencies:** Catalyst Core (C ABI foundations). Composition uses Core threading and memory; the GLFW/OpenGL roles also use Crystal GLFW3 and Lumen OpenGL.
@@ -22,8 +22,17 @@ A successful creator or one returning a warning must set its non-null output han
 
 The role tables are local to each app. There is no global registry or backend-name lookup. The same host runs the library's GLFW/OpenGL convenience path and caller composites; native handles are exchanged only between compatible roles.
 
+### Windowless host and role lookup
+
+With composition enabled, `horapp_headless_run` captures the owner thread without opening a window. The role table is independently available, including when composition is disabled. It selects caller-configured implementations for known roles; it does not instantiate or register them globally. A caller may use the selected descriptors to fill the graphical composition table without an implicit resolver.
+
 ## Types
 
+- [HORAPPLIB_ROLE_ENTRY](#horapplib_role_entry)
+- [HORAPPLIB_ROLE_TABLE](#horapplib_role_table)
+- [HORAPPLIB_HEADLESS](#horapplib_headless)
+- [HORAPPLIB_HEADLESS_RUN](#horapplib_headless_run)
+- [HORAPPLIB_OWNER_WORK](#horapplib_owner_work)
 - [HORAPPLIB_APP](#horapplib_app)
 - [HORAPPLIB_APP_RUN](#horapplib_app_run)
 - [HORAPPLIB_APP_FIRST_FRAME](#horapplib_app_first_frame)
@@ -42,6 +51,12 @@ The role tables are local to each app. There is no global registry or backend-na
 
 ## Functions
 
+- [horapp_role_table_init](#horapp_role_table_init)
+- [horapp_role_register](#horapp_role_register)
+- [horapp_role_lookup](#horapp_role_lookup)
+- [horapp_headless_run](#horapp_headless_run)
+- [horapp_headless_dispatch](#horapp_headless_dispatch)
+- [horapp_headless_request_exit](#horapp_headless_request_exit)
 - [horapp_run](#horapp_run)
 - [horapp_run_composed](#horapp_run_composed)
 - [horapp_app_run_renderer_command](#horapp_app_run_renderer_command)
@@ -66,6 +81,70 @@ The role tables are local to each app. There is no global registry or backend-na
 - [horapp_glfw_quick_request_exit](#horapp_glfw_quick_request_exit)
 
 ## Type Details
+
+### HORAPPLIB_ROLE_ENTRY
+
+One caller-defined numeric role and identifier with a non-null implementation pointer. An implementation may be an object containing a compatible role callback table; the catalog does not own or invoke it.
+
+```c
+typedef struct HORAPPLIB_ROLE_ENTRY {
+    CATALYST_BYTE role;
+    CATALYST_NUINT id;
+    const void* implementation;
+} HORAPPLIB_ROLE_ENTRY;
+```
+
+**C++ equivalent:** `APP_ROLE_ENTRY`
+
+### HORAPPLIB_ROLE_TABLE
+
+Bounded caller-owned storage. Only the first `count` entries are initialized. Do not mutate the backing entries directly while using the table. Serialize writes; concurrent read-only lookups are allowed while the table and implementations stay live.
+
+```c
+typedef struct HORAPPLIB_ROLE_TABLE {
+    HORAPPLIB_ROLE_ENTRY* entries;
+    CATALYST_NUINT capacity;
+    CATALYST_NUINT count;
+} HORAPPLIB_ROLE_TABLE;
+```
+
+**C++ equivalent:** `APP_ROLE_TABLE`
+
+### HORAPPLIB_HEADLESS
+
+Opaque, active windowless host borrowed by the app body and its owner work. Do not retain or use it after the body and all submissions complete.
+
+<span data-heading-badge="HORAPPLIB_COMPOSITION_AVAILABLE" data-heading-badge-background="#b4232c" data-heading-badge-color="#ffffff" title="Requires HORAPPLIB_COMPOSITION_AVAILABLE to be 1"></span>
+
+```c
+typedef struct HORAPPLIB_HEADLESS HORAPPLIB_HEADLESS;
+```
+
+**C++ equivalent:** `HEADLESS_APP`
+
+### HORAPPLIB_HEADLESS_RUN
+
+Required body on a distinct worker. Returning any code, including zero, requests shutdown and supplies that code if no earlier explicit request won. If the owner requests exit first, return normally after pending dispatches are cancelled.
+
+<span data-heading-badge="HORAPPLIB_COMPOSITION_AVAILABLE" data-heading-badge-background="#b4232c" data-heading-badge-color="#ffffff" title="Requires HORAPPLIB_COMPOSITION_AVAILABLE to be 1"></span>
+
+```c
+typedef CATALYST_INT (*HORAPPLIB_HEADLESS_RUN)(HORAPPLIB_HEADLESS* host, void* context);
+```
+
+**C++ equivalent:** `HEADLESS_RUN`
+
+### HORAPPLIB_OWNER_WORK
+
+Work callback on the captured owner thread. It returns normally and must not wait for the app worker to finish while that worker is awaiting this invocation.
+
+<span data-heading-badge="HORAPPLIB_COMPOSITION_AVAILABLE" data-heading-badge-background="#b4232c" data-heading-badge-color="#ffffff" title="Requires HORAPPLIB_COMPOSITION_AVAILABLE to be 1"></span>
+
+```c
+typedef void (*HORAPPLIB_OWNER_WORK)(void* arguments);
+```
+
+**C++ equivalent:** `OWNER_WORK`
 
 ### HORAPPLIB_STEP
 
@@ -290,6 +369,94 @@ typedef void (*HORAPPLIB_GLFW_QUICK_FIRST_FRAME)(HORAPPLIB_GLFW_QUICK_APP* app, 
 **C++ equivalent:** `GLFW_QUICK_FIRST_FRAME`
 
 ## Function Details
+
+### horapp_role_table_init
+
+Initializes an empty table. Supply writable table storage and `capacity` writable entries that remain alive during use. For zero capacity the entries pointer may be null. No allocation or implementation ownership is acquired.
+
+```c
+void horapp_role_table_init(HORAPPLIB_ROLE_TABLE* table, HORAPPLIB_ROLE_ENTRY* entries, CATALYST_NUINT capacity);
+```
+
+**C++ equivalent:** `app_role_table_init`
+
+### horapp_role_register
+
+Registers the implementation under the given role and ID. All numeric values, including zero, are valid identifiers. An identical existing entry is a successful no-op; a different implementation under the same role and ID is rejected. Failure leaves the table unchanged. The implementation pointer must be non-null and is borrowed; neither registration nor lookup calls it. Both capacity and collisions are checked before writing.
+
+```c
+CATALYST_RESULT horapp_role_register(HORAPPLIB_ROLE_TABLE* table, CATALYST_BYTE role, CATALYST_NUINT id, const void* implementation);
+```
+
+**Context:** `0x0E`.
+
+| Result | Meaning |
+| --- | --- |
+| `0x000E0000` | Registered |
+| `0x010E0100` | Same registration already present |
+| `0x820E0200` | Conflicting implementation for the same role and ID |
+| `0x900E0300` | No room for a new entry |
+
+**C++ equivalent:** `app_role_register`
+
+### horapp_role_lookup
+
+Scans for the exact ID in that role first, irrespective of registration or fallback order. If absent, checks the supplied fallback IDs in order for the same role; no cross-role or implicit fallback occurs. Returns null for ordinary absence. `fallbacks` may be null only when `fallback_count` is zero.
+
+```c
+const void* horapp_role_lookup(const HORAPPLIB_ROLE_TABLE* table, CATALYST_BYTE role, CATALYST_NUINT exact, const CATALYST_NUINT* fallbacks, CATALYST_NUINT fallback_count);
+```
+
+**C++ equivalent:** `app_role_lookup`
+
+### horapp_headless_run
+
+Captures the calling thread as the owner, creates a fixed-capacity Core FIFO dispatcher, starts the required app body on a different thread, and services owner work until exit or failure. No window, surface, renderer, or graphical system is required. `capacity` counts running and pending dispatch records; inline invocations on the owner need no record. The result reports infrastructure, while the required writable `exit_code` is initialized to zero and receives the first selected application code. The host closes admission, cancels pending work, and waits for the body and any running owner work before release. Do not retain the host or permit submissions to continue past the body's return. If a join fails the host waits for the body to return before relinquishing caller storage and retains native resources it cannot safely free.
+
+<span data-heading-badge="HORAPPLIB_COMPOSITION_AVAILABLE" data-heading-badge-background="#b4232c" data-heading-badge-color="#ffffff" title="Requires HORAPPLIB_COMPOSITION_AVAILABLE to be 1"></span>
+
+```c
+CATALYST_RESULT horapp_headless_run(CATALYST_NUINT capacity, HORAPPLIB_HEADLESS_RUN run, void* context, CATALYST_INT* exit_code);
+```
+
+**Context:** `0x0F`. Ties retain the first observed result of that severity, including cleanup. Dependency failures preserve the applicable status and detail.
+
+| Operation | Meaning |
+| --- | --- |
+| `0x00`, `0x01` | Completed; zero capacity (invalid argument index 0) |
+| `0x02`–`0x06` | Allocate host, create monitor, capture process, capture owner, create dispatcher |
+| `0x07`, `0x08` | Create and start the app worker |
+| `0x09`, `0x0A` | Wait or poll on the owner |
+| `0x0B`, `0x0C` | Join the worker; wait for callback return on join failure |
+| `0x0D`–`0x12` | Free worker, dispatcher, owner, process, monitor, host |
+
+**C++ equivalent:** `headless_run`
+
+### horapp_headless_dispatch
+
+Runs immediately on the owner, or submits from the app worker under Core's fixed capacity and FIFO ordering. `timeout` uses milliseconds; zero polls admission (and cancels a foreign-thread awaited invocation before it starts with no wait), and `CATALYST_NUINT_MAX` waits indefinitely. When awaited, success means the work finished; a running invocation may outlast the timeout but returns only once its borrowed arguments are no longer in use. Without waiting, success means accepted, not executed. Keep asynchronous work and arguments valid until completion or host return, and avoid passing the address of body-local storage to an asynchronous callback. After shutdown, admission fails and pending awaited work wakes with a cancellation instead of being called.
+
+<span data-heading-badge="HORAPPLIB_COMPOSITION_AVAILABLE" data-heading-badge-background="#b4232c" data-heading-badge-color="#ffffff" title="Requires HORAPPLIB_COMPOSITION_AVAILABLE to be 1"></span>
+
+```c
+CATALYST_RESULT horapp_headless_dispatch(HORAPPLIB_HEADLESS* host, HORAPPLIB_OWNER_WORK work, void* arguments, CATALYST_BOOL wait, CATALYST_NUINT timeout);
+```
+
+**Context:** `0x10`. Operation `0x00` reports execution or accepted work as specified by `wait`; operation `0x01` preserves Core's timeout, closed, cancellation, or other failure status and detail. Application work has no implicit Result; an awaited callback can write its own result to caller storage.
+
+**C++ equivalent:** `headless_dispatch`
+
+### horapp_headless_request_exit
+
+Requests exit and stores the first requested code, including explicit zero. Closes admission and cancels pending work. A currently executing owner callback is allowed to finish. May be called from either the app body or an owner callback; later calls do not replace the selected code.
+
+<span data-heading-badge="HORAPPLIB_COMPOSITION_AVAILABLE" data-heading-badge-background="#b4232c" data-heading-badge-color="#ffffff" title="Requires HORAPPLIB_COMPOSITION_AVAILABLE to be 1"></span>
+
+```c
+void horapp_headless_request_exit(HORAPPLIB_HEADLESS* host, CATALYST_INT exit_code);
+```
+
+**C++ equivalent:** `headless_request_exit`
 
 ### horapp_run
 

@@ -94,6 +94,10 @@ namespace catalyst {
         return ::horapp_glfw_quick_clear(app, color, depth);
     }
 
+    inline RESULT glfw_quick_set_target(GLFW_QUICK_APP* app, const ::CRYWNLIB_WINDOW* window) {
+        return ::horapp_glfw_quick_set_target(app, window);
+    }
+
     inline const ::CRYWNLIB_WINDOW* glfw_quick_get_window(const GLFW_QUICK_APP* app) {
         return ::horapp_glfw_quick_get_window(app);
     }

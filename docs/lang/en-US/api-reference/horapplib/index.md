@@ -74,6 +74,7 @@ With composition enabled, `horapp_headless_run` captures the owner thread withou
 - [horapp_glfw_quick_unregister_layer](#horapp_glfw_quick_unregister_layer)
 - [horapp_glfw_quick_render](#horapp_glfw_quick_render)
 - [horapp_glfw_quick_clear](#horapp_glfw_quick_clear)
+- [horapp_glfw_quick_set_target](#horapp_glfw_quick_set_target)
 - [horapp_glfw_quick_get_window](#horapp_glfw_quick_get_window)
 - [horapp_glfw_quick_get_framebuffer_size](#horapp_glfw_quick_get_framebuffer_size)
 - [horapp_glfw_quick_set_clear_color](#horapp_glfw_quick_set_clear_color)
@@ -838,9 +839,33 @@ CATALYST_RESULT horapp_glfw_quick_clear(HORAPPLIB_GLFW_QUICK_APP* app, LUMRDLIB_
 
 **C++ equivalent:** `glfw_quick_clear`
 
+### horapp_glfw_quick_set_target
+
+```c
+CATALYST_RESULT horapp_glfw_quick_set_target(HORAPPLIB_GLFW_QUICK_APP* app, const struct CRYWNLIB_WINDOW* window);
+```
+
+Synchronously replaces or detaches the renderer's target. Requests run after the primary window's first successful show. Horizon acquires and releases context loans on the window's owner and switches bindings on the renderer worker. The renderer keeps registered layers and requested VSync; switching resets target-local framebuffer and first-presentation tracking. The QuickWindow first-frame notification still refers only to initial presentation and show. Rendering before replacing a detached target is a no-op.
+
+**Parameters:**  
+`app`: QuickWindow application borrowed by its active app-body callback. Call only from that body, never from a window, first-frame, layer, or renderer callback.  
+`window`: Null to detach, the primary window from `horapp_glfw_quick_get_window` to restore it, or a created, OpenGL-capable GLFW window under the same window owner. An alternate window remains caller-owned. Keep it and resources needed by its rendering callbacks alive until replacement or detach succeeds, or the run finishes after interruption. End the loan before closing or freeing the window. Horizon never shows, closes, or frees an alternate window.
+
+**C++ equivalent:** `glfw_quick_set_target`  
+**Context:** `0x0E`  
+**Results:**
+
+| Result | Status | Operation | Detail |
+| --- | --- | --- | --- |
+| `0x000E0500` | Success | Activated the new target or detached, then released the previous alternate loan. | — |
+| `0x010E0400` | Success, no operation | The requested target was already active, including a repeated detach. | — |
+| `0xSS0E01DD` | Owner dispatch, framebuffer or loan failure | Preparing the replacement. Existing target remains selected. | Applicable dependency detail. |
+| `0xSS0E02DD` | Renderer dispatch, binding or surface failure | Switching the surface. A failed candidate binding or installation restores the old binding; if restoration fails, Horizon requests shutdown. | Applicable dependency detail. |
+| `0xSS0E03DD` | Owner dispatch or loan failure | Retiring an alternate loan. Horizon retains it for cleanup and requests shutdown if the target had been changed. | Applicable dependency detail. |
+
 ### horapp_glfw_quick_get_window
 
-Returns a Crystal window reference valid during a QuickWindow callback. Use it only for identity or passive calls explicitly documented to be thread-safe. Do not dispatch window operations, wait for native closure, destroy the window, or take ownership. Horizon owns the native window until the callback ends.
+Returns the primary Crystal window reference valid during a QuickWindow callback, even while another render target is selected. Use it only for identity or passive calls explicitly documented to be thread-safe. Do not dispatch window operations, wait for native closure, destroy the window, or take ownership. Horizon owns the native window until the callback ends.
 
 ```c
 const struct CRYWNLIB_WINDOW* horapp_glfw_quick_get_window(const HORAPPLIB_GLFW_QUICK_APP* app);
@@ -853,7 +878,7 @@ const struct CRYWNLIB_WINDOW* horapp_glfw_quick_get_window(const HORAPPLIB_GLFW_
 
 ### horapp_glfw_quick_get_framebuffer_size
 
-Copies the latest framebuffer width and height observed by the owner thread. A non-drawable framebuffer may have a zero dimension.
+Copies the current render target's framebuffer width and height as observed by the owner thread. A non-drawable framebuffer may have a zero dimension; detached targets report two zero dimensions.
 
 ```c
 void horapp_glfw_quick_get_framebuffer_size(HORAPPLIB_GLFW_QUICK_APP* app, CATALYST_UINT* width, CATALYST_UINT* height);

@@ -76,6 +76,19 @@ enum {
     HORAPP_CONTEXT_GLFW_RENDER_NOW = 0x0B,
     HORAPP_CONTEXT_GLFW_CLEAR_NOW = 0x0C,
     HORAPP_CONTEXT_GLFW_QUICK_RENDER_CONTROLS = 0x0D,
+    HORAPP_CONTEXT_GLFW_TARGET = 0x0E,
+    HORAPP_TARGET_PREPARE = 0x01,
+    HORAPP_TARGET_SWAP = 0x02,
+    HORAPP_TARGET_RETIRE = 0x03,
+    HORAPP_TARGET_UNCHANGED = 0x04,
+    HORAPP_TARGET_SUCCESS = 0x05,
+    HORAPP_TARGET_MEASURE = 0x06,
+    HORAPP_TARGET_ACQUIRE = 0x07,
+    HORAPP_TARGET_DETACH = 0x08,
+    HORAPP_TARGET_BIND = 0x09,
+    HORAPP_TARGET_INSTALL = 0x0A,
+    HORAPP_TARGET_ROLLBACK = 0x0B,
+    HORAPP_TARGET_SLOT = 0x0C,
     HORAPP_COMMAND_UNAVAILABLE = 0x01,
     HORAPP_COMMAND_CANCELLED = 0x02,
     HORAPP_COMMAND_WAIT_ERROR = 0x03,
@@ -172,6 +185,8 @@ struct HORAPPLIB_APP {
     BOOL app_created;
     BOOL app_started;
     RENDER_REQUEST* pending;
+    RENDER_REQUEST* pending_owner;
+    const void* frame_window;
     CATALYST_RESULT render_result;
 };
 
@@ -324,6 +339,7 @@ static BOOL start_composed(HORAPPLIB_APP* app, RESULT* selected) {
     step = roles->window.open(roles->window.context, app, &app->window);
     if (!role_step(app, selected, &step, HORAPP_GLFW_WINDOW_CREATE)) return FALSE;
     app->window_opened = TRUE;
+    app->frame_window = app->window;
     step = roles->surface.connect(roles->surface.context, app->window, &app->surface);
     if (!role_step(app, selected, &step, HORAPP_GLFW_CONTEXT_ACQUIRE)) return FALSE;
     app->surface_connected = TRUE;
@@ -369,22 +385,58 @@ static BOOL start_app_worker(HORAPPLIB_APP* app, RESULT* selected) {
     return TRUE;
 }
 
+static void run_owner_request(HORAPPLIB_APP* app) {
+    cattr_monitor_lock(&app->monitor);
+    RENDER_REQUEST* request = app->stop ? 0 : app->pending_owner;
+    if (request != 0) {
+        app->pending_owner = 0;
+        request->taken = TRUE;
+    }
+    cattr_monitor_unlock(&app->monitor);
+    if (request != 0) run_render_request(app, app, request, 0, 0);
+}
+
 static void run_owner(HORAPPLIB_APP* app, RESULT* selected) {
     const HORAPPLIB_WINDOW_ROLE* window = &app->composition->window;
     BOOL shown = FALSE;
     for (;;) {
         BOOL closed = FALSE;
         UINT width = 0, height = 0;
+        cattr_monitor_lock(&app->monitor);
+        const void* frame_window = app->frame_window;
+        cattr_monitor_unlock(&app->monitor);
         native_lock(app);
         CATALYST_RESULT step = window->poll(app->window, &closed, &width, &height);
         native_unlock(app);
         if (!role_step(app, selected, &step, HORAPP_GLFW_WINDOW_PUMP) || closed) return;
 
+        #if defined(HORAPPLIB_GLFW_OPENGL) && HORAPPLIB_GLFW_OPENGL
+            if (app->built_in_adapter && frame_window != app->window) {
+                width = 0;
+                height = 0;
+                if (frame_window != 0) {
+                    native_lock(app);
+                    CRYWNLIB_WINDOW* active = (CRYWNLIB_WINDOW*) frame_window;
+                    DISPATCHER* dispatcher = crywn_window_get_dispatcher(active);
+                    if (dispatcher != crywn_window_get_dispatcher((CRYWNLIB_WINDOW*) app->window)) {
+                        step = cattr_dispatcher_poll(dispatcher);
+                        if (!role_step(app, selected, &step, HORAPP_GLFW_WINDOW_PUMP)) {
+                            native_unlock(app);
+                            return;
+                        }
+                    }
+                    step = crywn_glfw_opengl_get_framebuffer_size(active, &width, &height);
+                    native_unlock(app);
+                    if (!role_step(app, selected, &step, HORAPP_GLFW_FRAMEBUFFER)) return;
+                }
+            }
+        #endif
+
         cattr_monitor_lock(&app->monitor);
         BOOL stop = app->stop || app->render_finished ? TRUE : FALSE;
         BOOL presented = app->first_presented;
         BOOL renderer_ready = app->renderer_ready;
-        if (!stop && (app->width != width || app->height != height)) {
+        if (!stop && frame_window == app->frame_window && (app->width != width || app->height != height)) {
             app->width = width;
             app->height = height;
             cattr_monitor_notify_all(&app->monitor);
@@ -409,6 +461,7 @@ static void run_owner(HORAPPLIB_APP* app, RESULT* selected) {
             }
         }
 
+        if (shown) run_owner_request(app);
         step = window->wait(app->window, 4);
         if (step.status != STATUS_CODE_ERROR_TIMEOUT && !role_step(app, selected, &step, HORAPP_GLFW_OWNER_WAIT)) return;
     }
@@ -526,7 +579,7 @@ static BOOL render_command_done(POINTERW context) {
         (!wait->request->taken && (wait->app->stop || wait->app->render_finished)) ? TRUE : FALSE;
 }
 
-CATALYST_RESULT horapp_app_run_renderer_command(HORAPPLIB_APP* app, HORAPPLIB_RENDER_COMMAND command, void* context) {
+static CATALYST_RESULT run_app_command(HORAPPLIB_APP* app, HORAPPLIB_RENDER_COMMAND command, void* context, BOOL owner) {
     RENDER_REQUEST request = RENDER_REQUEST();
     request.run = command;
     request.context = context;
@@ -538,13 +591,14 @@ CATALYST_RESULT horapp_app_run_renderer_command(HORAPPLIB_APP* app, HORAPPLIB_RE
         cattr_monitor_unlock(&app->monitor);
         return RESULT(STATUS_CODE_ERROR_INVALID_STATE, HORAPP_CONTEXT_RENDER_COMMAND, HORAPP_COMMAND_UNAVAILABLE, 0);
     }
-    app->pending = &request;
+    RENDER_REQUEST** pending = owner ? &app->pending_owner : &app->pending;
+    *pending = &request;
     cattr_monitor_notify_all(&app->monitor);
     while (!render_command_done(&wait)) {
         const CATALYST_RESULT step = cattr_monitor_wait(&app->monitor, CATALYST_NUINT_MAX, render_command_done, &wait);
         if (!record_step(&selected, &step, HORAPP_COMMAND_WAIT_ERROR)) {
             if (!request.taken) {
-                app->pending = 0;
+                *pending = 0;
                 cattr_monitor_unlock(&app->monitor);
                 return selected;
             }
@@ -554,7 +608,7 @@ CATALYST_RESULT horapp_app_run_renderer_command(HORAPPLIB_APP* app, HORAPPLIB_RE
         }
     }
     if (!request.taken) {
-        app->pending = 0;
+        *pending = 0;
         cattr_monitor_unlock(&app->monitor);
         return RESULT(STATUS_CODE_ERROR_INTERRUPTED, HORAPP_CONTEXT_RENDER_COMMAND, HORAPP_COMMAND_CANCELLED, 0);
     }
@@ -562,6 +616,10 @@ CATALYST_RESULT horapp_app_run_renderer_command(HORAPPLIB_APP* app, HORAPPLIB_RE
 
     if (!status_code_is_success(selected.status)) return selected;
     return RESULT(request.result.status, HORAPP_CONTEXT_RENDER_COMMAND, HORAPP_COMMAND_COMPLETE, request.result.detail);
+}
+
+CATALYST_RESULT horapp_app_run_renderer_command(HORAPPLIB_APP* app, HORAPPLIB_RENDER_COMMAND command, void* context) {
+    return run_app_command(app, command, context, FALSE);
 }
 
 void horapp_app_get_framebuffer_size(HORAPPLIB_APP* app, CATALYST_UINT* width, CATALYST_UINT* height) {
@@ -588,6 +646,12 @@ void horapp_app_request_exit(HORAPPLIB_APP* app, CATALYST_INT exit_code) {
 
 #if defined(HORAPPLIB_GLFW_OPENGL) && HORAPPLIB_GLFW_OPENGL
 
+struct GLFW_TARGET {
+    HORAPPLIB_GLFW_OPENGL_ADAPTER* adapter;
+    CRYWNLIB_WINDOW* window;
+    CRYWNLIB_GLFW_OPENGL_CONTEXT* surface;
+};
+
 struct HORAPPLIB_GLFW_OPENGL_ADAPTER {
     const HORAPPLIB_GLFW_OPENGL_OPTIONS* options;
     const LUMGLLIB_LAYER* startup_layers;
@@ -600,7 +664,9 @@ struct HORAPPLIB_GLFW_OPENGL_ADAPTER {
     POINTERW context;
     HORAPPLIB_APP* app;
     LUMGLLIB_RENDERER renderer;
-    CRYWNLIB_GLFW_OPENGL_CONTEXT* surface;
+    GLFW_TARGET primary;
+    GLFW_TARGET alternate[2];
+    GLFW_TARGET* active;
     LUMGLLIB_LAYER* slots;
     UINT width;
     UINT height;
@@ -677,11 +743,25 @@ static CATALYST_RESULT glfw_wait(void* window, NUINT milliseconds) {
     return glfw_result(cattr_dispatcher_wait(crywn_window_get_dispatcher((window::WINDOW*) window), milliseconds), HORAPP_GLFW_OWNER_WAIT);
 }
 
+static CATALYST_RESULT glfw_release_target(GLFW_TARGET* target) {
+    if (target->surface == 0) return glfw_result(HORAPP_GLFW_CONTEXT_RELEASE);
+    const CATALYST_RESULT step = crywn_glfw_opengl_context_release(target->window, target->surface);
+    if (status_code_is_success(step.status)) {
+        target->surface = 0;
+        target->window = 0;
+    }
+    return glfw_result(step, HORAPP_GLFW_CONTEXT_RELEASE);
+}
+
 static CATALYST_RESULT glfw_close(void* context, void* instance) {
     GLFW_OPENGL_ADAPTER* adapter = (GLFW_OPENGL_ADAPTER*) context;
     window::WINDOW* window = (window::WINDOW*) instance;
     RESULT selected(STATUS_CODE_SUCCESS, HORAPP_CONTEXT_GLFW_OPENGL_RUN, 0, 0);
-    CATALYST_RESULT step = crywn_window_unsubscribe(window, CRYWNLIB_WINDOW_EVENT_CLOSING, (POINTERX) glfw_request_close, adapter->app);
+    CATALYST_RESULT step = glfw_release_target(&adapter->alternate[0]);
+    record_step(&selected, &step, HORAPP_GLFW_CONTEXT_RELEASE);
+    step = glfw_release_target(&adapter->alternate[1]);
+    record_step(&selected, &step, HORAPP_GLFW_CONTEXT_RELEASE);
+    step = crywn_window_unsubscribe(window, CRYWNLIB_WINDOW_EVENT_CLOSING, (POINTERX) glfw_request_close, adapter->app);
     record_step(&selected, &step, HORAPP_GLFW_CLOSE_UNSUBSCRIBE);
     step = crywn_window_free(window);
     record_step(&selected, &step, HORAPP_GLFW_WINDOW_FREE);
@@ -713,30 +793,41 @@ static CATALYST_RESULT glfw_lumen_current(void*) {
 }
 
 static CATALYST_RESULT glfw_lumen_size(void* context, UINT* width, UINT* height) {
-    GLFW_OPENGL_ADAPTER* adapter = (GLFW_OPENGL_ADAPTER*) context;
+    GLFW_OPENGL_ADAPTER* adapter = ((GLFW_TARGET*) context)->adapter;
     *width = adapter->width;
     *height = adapter->height;
     return glfw_result(HORAPP_GLFW_FRAMEBUFFER);
 }
 
 static CATALYST_RESULT glfw_lumen_present(void* context) {
-    GLFW_OPENGL_ADAPTER* adapter = (GLFW_OPENGL_ADAPTER*) context;
-    const CATALYST_RESULT step = crywn_glfw_opengl_context_present(adapter->surface);
-    adapter->presented = step.status == STATUS_CODE_SUCCESS ? TRUE : FALSE;
+    GLFW_TARGET* target = (GLFW_TARGET*) context;
+    const CATALYST_RESULT step = crywn_glfw_opengl_context_present(target->surface);
+    target->adapter->presented = step.status == STATUS_CODE_SUCCESS ? TRUE : FALSE;
     return step;
 }
 
 static CATALYST_RESULT glfw_lumen_vsync(void* context, BOOL enabled) {
-    return crywn_glfw_opengl_context_set_vsync(((GLFW_OPENGL_ADAPTER*) context)->surface, enabled);
+    return crywn_glfw_opengl_context_set_vsync(((GLFW_TARGET*) context)->surface, enabled);
 }
 
 static CATALYST_RESULT glfw_lumen_time(void*, ULONG* ticks, ULONG* frequency) {
     return crywn_glfw_opengl_get_time(ticks, frequency);
 }
 
+static LUMGLLIB_SURFACE glfw_lumen_surface(GLFW_TARGET* target) {
+    const LUMGLLIB_SURFACE surface = { target, glfw_lumen_current, glfw_lumen_size, glfw_lumen_present, glfw_lumen_vsync, glfw_lumen_time };
+    return surface;
+}
+
 static CATALYST_RESULT glfw_renderer_stop(void* renderer) {
     GLFW_OPENGL_ADAPTER* adapter = (GLFW_OPENGL_ADAPTER*) renderer;
     RESULT selected(STATUS_CODE_SUCCESS, HORAPP_CONTEXT_GLFW_OPENGL_RUN, 0, 0);
+    for (BYTE index = 0; index < (BYTE) 2; ++index) {
+        if (adapter->alternate[index].surface != 0) {
+            const CATALYST_RESULT step = glfw_unbind(adapter->alternate[index].surface);
+            record_step(&selected, &step, HORAPP_GLFW_CONTEXT_DETACH);
+        }
+    }
     while (adapter->renderer.layer_count != 0) {
         const NUINT index = (NUINT) (adapter->renderer.layer_count - (NUINT) 1);
         const LUMGLLIB_LAYER layer = adapter->slots[index];
@@ -757,14 +848,11 @@ static CATALYST_RESULT glfw_renderer_start(void* context, void* instance, HORAPP
     GLFW_OPENGL_ADAPTER* adapter = (GLFW_OPENGL_ADAPTER*) context;
     adapter->app = app;
     adapter->slots = 0;
-    adapter->surface = (CRYWNLIB_GLFW_OPENGL_CONTEXT*) instance;
-    LUMGLLIB_SURFACE surface;
-    surface.context = adapter;
-    surface.make_current = glfw_lumen_current;
-    surface.get_framebuffer_size = glfw_lumen_size;
-    surface.present = glfw_lumen_present;
-    surface.set_vsync = glfw_lumen_vsync;
-    surface.get_time = glfw_lumen_time;
+    adapter->primary.adapter = adapter;
+    adapter->primary.window = (CRYWNLIB_WINDOW*) app->window;
+    adapter->primary.surface = (CRYWNLIB_GLFW_OPENGL_CONTEXT*) instance;
+    adapter->active = &adapter->primary;
+    LUMGLLIB_SURFACE surface = glfw_lumen_surface(&adapter->primary);
     LUMGLLIB_CALLBACKS callbacks = LUMGLLIB_CALLBACKS();
     lumgl_renderer_init(&adapter->renderer, &surface, &callbacks);
 
@@ -891,7 +979,8 @@ static CATALYST_RESULT glfw_opengl_run(const HORAPPLIB_GLFW_OPENGL_OPTIONS* opti
     adapter.first_frame = first_frame;
     adapter.context = context;
 
-    const HORAPPLIB_COMPOSITION roles = glfw_roles(&adapter);
+    HORAPPLIB_COMPOSITION roles = glfw_roles(&adapter);
+    if (quick_run != 0) roles.serialize_native = TRUE;
     return run_composed(&roles, quick_run != 0 ? glfw_run_callback : 0, first_frame != 0 ? glfw_first_frame_callback : 0, &adapter, exit_code, method, TRUE);
 }
 
@@ -977,6 +1066,132 @@ CATALYST_RESULT horapp_glfw_quick_render(HORAPPLIB_GLFW_QUICK_APP* app) {
 CATALYST_RESULT horapp_glfw_quick_clear(HORAPPLIB_GLFW_QUICK_APP* app, LUMRDLIB_PIXEL color, CATALYST_BOOL depth) {
     GLFW_CLEAR_NOW request = { color, depth };
     return glfw_forward_command(app, glfw_clear_command, &request, HORAPP_CONTEXT_GLFW_CLEAR_NOW);
+}
+
+struct GLFW_TARGET_CHANGE {
+    const CRYWNLIB_WINDOW* window;
+    GLFW_TARGET* candidate;
+    GLFW_TARGET* retired;
+    UINT width;
+    UINT height;
+};
+
+static CATALYST_RESULT glfw_target_result(STATUS_CODE status, OPERATION_CODE operation, BYTE detail = 0) {
+    return RESULT(status, HORAPP_CONTEXT_GLFW_TARGET, operation, detail);
+}
+
+static CATALYST_RESULT glfw_prepare_target(void* instance, void* context, UINT, UINT, BOOL*) {
+    HORAPPLIB_APP* app = (HORAPPLIB_APP*) instance;
+    GLFW_OPENGL_ADAPTER* adapter = (GLFW_OPENGL_ADAPTER*) app->context;
+    GLFW_TARGET_CHANGE* change = (GLFW_TARGET_CHANGE*) context;
+    if (change->window == 0) return glfw_target_result(STATUS_CODE_SUCCESS, HORAPP_TARGET_PREPARE);
+    CATALYST_RESULT step = crywn_glfw_opengl_get_framebuffer_size((CRYWNLIB_WINDOW*) change->window, &change->width, &change->height);
+    if (!status_code_is_success(step.status)) return glfw_target_result(step.status, HORAPP_TARGET_MEASURE, step.detail);
+    if (change->window == adapter->primary.window) {
+        change->candidate = &adapter->primary;
+        return glfw_target_result(STATUS_CODE_SUCCESS, HORAPP_TARGET_PREPARE);
+    }
+    GLFW_TARGET* candidate = adapter->alternate[0].surface == 0 ? &adapter->alternate[0] : &adapter->alternate[1];
+    if (candidate->surface != 0) return glfw_target_result(STATUS_CODE_FATAL_INVARIANT_VIOLATION, HORAPP_TARGET_SLOT);
+    CRYWNLIB_WINDOW* window = (CRYWNLIB_WINDOW*) change->window;
+    step = crywn_glfw_opengl_context_acquire(window, &candidate->surface);
+    if (!status_code_is_success(step.status)) return glfw_target_result(step.status, HORAPP_TARGET_ACQUIRE, step.detail);
+    candidate->adapter = adapter;
+    candidate->window = window;
+    change->candidate = candidate;
+    return glfw_target_result(STATUS_CODE_SUCCESS, HORAPP_TARGET_PREPARE);
+}
+
+static CATALYST_RESULT glfw_retire_target(void*, void* context, UINT, UINT, BOOL*) {
+    return glfw_release_target((GLFW_TARGET*) context);
+}
+
+static CATALYST_RESULT glfw_swap_target(void* renderer, void* context, UINT, UINT, BOOL*) {
+    GLFW_OPENGL_ADAPTER* adapter = (GLFW_OPENGL_ADAPTER*) renderer;
+    GLFW_TARGET_CHANGE* change = (GLFW_TARGET_CHANGE*) context;
+    GLFW_TARGET* previous = adapter->active;
+    GLFW_TARGET* candidate = change->candidate;
+    if (previous != 0) {
+        const CATALYST_RESULT step = glfw_unbind(previous->surface);
+        if (!status_code_is_success(step.status)) {
+            stop_app(adapter->app);
+            return glfw_target_result(step.status, HORAPP_TARGET_DETACH, step.detail);
+        }
+    }
+
+    CATALYST_RESULT step = glfw_target_result(STATUS_CODE_SUCCESS, HORAPP_TARGET_SWAP);
+    if (candidate != 0) {
+        step = glfw_bind(candidate->surface);
+        step = glfw_target_result(step.status, HORAPP_TARGET_BIND, step.detail);
+        if (status_code_is_success(step.status)) {
+            const LUMGLLIB_SURFACE surface = glfw_lumen_surface(candidate);
+            step = lumgl_renderer_set_surface(&adapter->renderer, &surface);
+            step = glfw_target_result(step.status, HORAPP_TARGET_INSTALL, step.detail);
+        }
+    } else {
+        step = lumgl_renderer_set_surface(&adapter->renderer, 0);
+        step = glfw_target_result(step.status, HORAPP_TARGET_INSTALL, step.detail);
+    }
+
+    if (!status_code_is_success(step.status)) {
+        if (candidate != 0) {
+            const CATALYST_RESULT detached = glfw_unbind(candidate->surface);
+            if (!status_code_is_success(detached.status)) {
+                stop_app(adapter->app);
+                return glfw_target_result(STATUS_CODE_FATAL_INVARIANT_VIOLATION, HORAPP_TARGET_ROLLBACK, detached.detail);
+            }
+        }
+        if (previous != 0) {
+            const CATALYST_RESULT restored = glfw_bind(previous->surface);
+            if (!status_code_is_success(restored.status)) {
+                stop_app(adapter->app);
+                return glfw_target_result(STATUS_CODE_FATAL_INVARIANT_VIOLATION, HORAPP_TARGET_ROLLBACK, restored.detail);
+            }
+        }
+        return step;
+    }
+
+    adapter->active = candidate;
+    change->retired = previous != &adapter->primary ? previous : 0;
+    glfw_set_frame_size(adapter, change->width, change->height);
+    cattr_monitor_lock(&adapter->app->monitor);
+    adapter->app->frame_window = change->window;
+    adapter->app->width = change->width;
+    adapter->app->height = change->height;
+    cattr_monitor_notify_all(&adapter->app->monitor);
+    cattr_monitor_unlock(&adapter->app->monitor);
+    return glfw_target_result(STATUS_CODE_SUCCESS, HORAPP_TARGET_SWAP);
+}
+
+CATALYST_RESULT horapp_glfw_quick_set_target(HORAPPLIB_GLFW_QUICK_APP* borrowed, const struct CRYWNLIB_WINDOW* window) {
+    HORAPPLIB_APP* app = (HORAPPLIB_APP*) borrowed;
+    cattr_monitor_lock(&app->monitor);
+    const BOOL identical = app->frame_window == window ? TRUE : FALSE;
+    cattr_monitor_unlock(&app->monitor);
+    if (identical) return glfw_target_result(STATUS_CODE_SUCCESS_NOOP, HORAPP_TARGET_UNCHANGED);
+
+    GLFW_TARGET_CHANGE change = GLFW_TARGET_CHANGE();
+    change.window = window;
+    CATALYST_RESULT step = run_app_command(app, glfw_prepare_target, &change, TRUE);
+    if (!status_code_is_success(step.status)) return glfw_target_result(step.status, HORAPP_TARGET_PREPARE, step.detail);
+
+    step = run_app_command(app, glfw_swap_target, &change, FALSE);
+    if (!status_code_is_success(step.status)) {
+        if (change.candidate != 0 && change.candidate->window != app->window) {
+            const CATALYST_RESULT retired = run_app_command(app, glfw_retire_target, change.candidate, TRUE);
+            if (status_code_is_fatal(retired.status)) return glfw_target_result(retired.status, HORAPP_TARGET_RETIRE, retired.detail);
+        }
+        return glfw_target_result(step.status, HORAPP_TARGET_SWAP, step.detail);
+    }
+
+    if (change.retired != 0) {
+        step = run_app_command(app, glfw_retire_target, change.retired, TRUE);
+        if (!status_code_is_success(step.status)) {
+            stop_app(app);
+            return glfw_target_result(step.status, HORAPP_TARGET_RETIRE, step.detail);
+        }
+    }
+    return glfw_target_result(STATUS_CODE_SUCCESS, HORAPP_TARGET_SUCCESS);
 }
 
 const struct CRYWNLIB_WINDOW* horapp_glfw_quick_get_window(const HORAPPLIB_GLFW_QUICK_APP* app) {

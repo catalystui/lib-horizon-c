@@ -160,6 +160,9 @@ HORAPPLIB_API CATALYST_RESULT horapp_glfw_quick_render(HORAPPLIB_GLFW_QUICK_APP*
 /** Immediately clears and presents color and optionally depth without drawing layers. */
 HORAPPLIB_API CATALYST_RESULT horapp_glfw_quick_clear(HORAPPLIB_GLFW_QUICK_APP* app, LUMRDLIB_PIXEL color, CATALYST_BOOL depth);
 
+/** Selects a borrowed GLFW OpenGL window as the QuickWindow render target or detaches the renderer. */
+HORAPPLIB_API CATALYST_RESULT horapp_glfw_quick_set_target(HORAPPLIB_GLFW_QUICK_APP* app, const struct CRYWNLIB_WINDOW* window);
+
 /** Borrows the Crystal window for passive inspection during a QuickWindow callback. */
 HORAPPLIB_API const struct CRYWNLIB_WINDOW* horapp_glfw_quick_get_window(const HORAPPLIB_GLFW_QUICK_APP* app);
 

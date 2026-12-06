@@ -6,7 +6,7 @@ Runs the lifecycle of a single-window application with caller-provided operation
 **C++ header:** `horapplib.hpp`  
 **C++ namespace:** `catalyst`  
 **Library:** `horapp`  
-**Dependencies:** Catalyst Core (C ABI foundations)
+**Dependencies:** Catalyst Core (C ABI foundations); the optional GLFW/OpenGL entry also uses Crystal GLFW3, Lumen OpenGL, and Core threading.
 
 ## Usage Notes
 
@@ -16,10 +16,12 @@ Callbacks execute synchronously on the calling thread; callbacks coordinate back
 
 - [HORAPPLIB_STEP](#horapplib_step)
 - [HORAPPLIB_LIFECYCLE](#horapplib_lifecycle)
+- [HORAPPLIB_GLFW_OPENGL_OPTIONS](#horapplib_glfw_opengl_options)
 
 ## Functions
 
 - [horapp_run](#horapp_run)
+- [horapp_glfw_opengl_run](#horapp_glfw_opengl_run)
 
 ## Type Details
 
@@ -60,6 +62,36 @@ typedef struct HORAPPLIB_LIFECYCLE {
 
 **C++ equivalent:** `APP_LIFECYCLE`
 
+### HORAPPLIB_GLFW_OPENGL_OPTIONS
+
+Options for a continuously rendered GLFW/OpenGL window.
+
+<span data-heading-badge="HORAPPLIB_GLFW_OPENGL" data-heading-badge-background="#b4232c" data-heading-badge-color="#ffffff" title="Requires HORAPPLIB_GLFW_OPENGL to be 1"></span>
+
+```c
+typedef struct HORAPPLIB_GLFW_OPENGL_OPTIONS {
+    CATALYST_UTF8 title;
+    CATALYST_UINT width;
+    CATALYST_UINT height;
+    CATALYST_BYTE red;
+    CATALYST_BYTE green;
+    CATALYST_BYTE blue;
+    CATALYST_BYTE alpha;
+    CATALYST_BOOL vsync;
+    CATALYST_UINT target_fps;
+} HORAPPLIB_GLFW_OPENGL_OPTIONS;
+```
+
+**Fields:**\
+`title`: Null-terminated borrowed UTF-8 window title, or null for Crystal's default title.\
+`width`: Initial positive window width in logical pixels.\
+`height`: Initial positive window height in logical pixels.\
+`red`, `green`, `blue`, `alpha`: Clear color channels, each ranging from 0 to 255.\
+`vsync`: Whether to request synchronizing buffer swaps with vertical refresh.\
+`target_fps`: Maximum requested frames per second; zero disables the software frame-rate cap independently of VSync.
+
+**C++ equivalent:** `GLFW_OPENGL_OPTIONS`
+
 ## Function Details
 
 ### horapp_run
@@ -90,3 +122,37 @@ Reports the first callback result of the most severe level observed, ignoring su
 | `0xSS0107DD` | Selected callback status | destroy window | Callback detail |
 
 **C++ equivalent:** `app_run`
+
+### horapp_glfw_opengl_run
+
+Runs a GLFW/OpenGL window on the Crystal owner thread. Presents the first frame before showing the window, then services input and renders until closure. The renderer lifecycle ends and the close subscription is removed before the window is released. Crystal owns the surface and event pump; Lumen owns bounds, clearing, presentation, and frame scheduling.
+
+<span data-heading-badge="HORAPPLIB_GLFW_OPENGL" data-heading-badge-background="#b4232c" data-heading-badge-color="#ffffff" title="Requires HORAPPLIB_GLFW_OPENGL to be 1"></span>
+
+```c
+CATALYST_RESULT horapp_glfw_opengl_run(const HORAPPLIB_GLFW_OPENGL_OPTIONS* options);
+```
+
+**Parameters:**\
+`options`: Non-null pointer to options. The options and title storage must remain valid throughout the call. Call on the Linux x64 GLFW owner thread with a real display and do not call from a Crystal event callback.
+
+The application returns without showing the window if the initial framebuffer cannot be presented. During later iterations, a minimized framebuffer or a frame that is not yet due is not a failure. Horizon waits briefly on the window dispatcher at those points before asking Crystal and Lumen to continue. VSync warnings are retained without stopping the frame loop; more severe failures supersede warnings.
+
+To build the entry, enable `CATALYST_HORIZON_BUILD_GLFW_OPENGL` and add the GLFW-enabled Crystal and OpenGL-enabled Lumen projects before Horizon. The resulting CMake target defines `HORAPPLIB_GLFW_OPENGL` for consumers. This entry is available only for Linux x64 with OpenGL-capable GLFW.
+
+**Context:** `0x02`
+
+| Result | Status | Operation | Detail |
+| --- | --- | --- | --- |
+| `0x00020000` | Success | Completed the GLFW/OpenGL app | — |
+| `0xSS0201DD` | Selected dependency status | Create hidden window | Dependency detail |
+| `0xSS0202DD` | Selected dependency status | Set up renderer | Dependency detail |
+| `0xSS0203DD` | Selected dependency status | Present first frame | Dependency detail |
+| `0x82020301` | Invalid state | Present first frame | The initial framebuffer was not presented |
+| `0xSS0204DD` | Selected dependency status | Show window | Dependency detail |
+| `0xSS0205DD` | Selected dependency status | Pump and render until close | Dependency detail |
+| `0xSS0207DD` | Selected dependency status | Release window | Dependency detail |
+
+`SS` is the reported warning, error, or fatal status byte and `DD` is its detail byte.
+
+**C++ equivalent:** `glfw_opengl_run`

@@ -11,6 +11,14 @@ namespace catalyst {
     inline RESULT app_run(const APP_LIFECYCLE* lifecycle, void* context) {
         return ::horapp_run(lifecycle, context);
     }
+
+    #if defined(HORAPPLIB_GLFW_OPENGL) && HORAPPLIB_GLFW_OPENGL
+    typedef ::HORAPPLIB_GLFW_OPENGL_OPTIONS GLFW_OPENGL_OPTIONS;
+
+    inline RESULT glfw_opengl_run(const GLFW_OPENGL_OPTIONS* options) {
+        return ::horapp_glfw_opengl_run(options);
+    }
+    #endif
 }
 
 #endif

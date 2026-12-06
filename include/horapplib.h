@@ -34,6 +34,23 @@ typedef struct HORAPPLIB_LIFECYCLE {
 /** Runs a single-window application from hidden creation through reverse-order teardown. */
 HORAPPLIB_API CATALYST_RESULT horapp_run(const HORAPPLIB_LIFECYCLE* lifecycle, void* context);
 
+#if defined(HORAPPLIB_GLFW_OPENGL) && HORAPPLIB_GLFW_OPENGL
+typedef struct HORAPPLIB_GLFW_OPENGL_OPTIONS {
+    CATALYST_UTF8 title;
+    CATALYST_UINT width;
+    CATALYST_UINT height;
+    CATALYST_BYTE red;
+    CATALYST_BYTE green;
+    CATALYST_BYTE blue;
+    CATALYST_BYTE alpha;
+    CATALYST_BOOL vsync;
+    CATALYST_UINT target_fps;
+} HORAPPLIB_GLFW_OPENGL_OPTIONS;
+
+/** Runs a GLFW window with continuous OpenGL rendering until close. */
+HORAPPLIB_API CATALYST_RESULT horapp_glfw_opengl_run(const HORAPPLIB_GLFW_OPENGL_OPTIONS* options);
+#endif
+
 #ifdef __cplusplus
 }
 #endif

@@ -12,8 +12,44 @@ namespace catalyst {
         return ::horapp_run(lifecycle, context);
     }
 
+    #if defined(HORAPPLIB_COMPOSITION_AVAILABLE) && HORAPPLIB_COMPOSITION_AVAILABLE
+    typedef ::HORAPPLIB_APP APP;
+    typedef ::HORAPPLIB_APP_RUN APP_RUN;
+    typedef ::HORAPPLIB_APP_FIRST_FRAME APP_FIRST_FRAME;
+    typedef ::HORAPPLIB_WINDOW_ROLE APP_WINDOW_ROLE;
+    typedef ::HORAPPLIB_SURFACE_ROLE APP_SURFACE_ROLE;
+    typedef ::HORAPPLIB_RENDERER_ROLE APP_RENDERER_ROLE;
+    typedef ::HORAPPLIB_COMPOSITION APP_COMPOSITION;
+
+    inline RESULT app_run_composed(const APP_COMPOSITION* composition, APP_RUN run, APP_FIRST_FRAME first_frame, void* context, INT* exit_code) {
+        return ::horapp_run_composed(composition, run, first_frame, context, exit_code);
+    }
+
+    inline void app_get_framebuffer_size(APP* app, UINT* width, UINT* height) {
+        ::horapp_app_get_framebuffer_size(app, width, height);
+    }
+
+    inline BOOL app_is_closing(APP* app) {
+        return ::horapp_app_is_closing(app);
+    }
+
+    inline void app_request_exit(APP* app, INT exit_code) {
+        ::horapp_app_request_exit(app, exit_code);
+    }
+    #endif
+
     #if defined(HORAPPLIB_GLFW_OPENGL) && HORAPPLIB_GLFW_OPENGL
     typedef ::HORAPPLIB_GLFW_OPENGL_OPTIONS GLFW_OPENGL_OPTIONS;
+
+    typedef ::HORAPPLIB_GLFW_OPENGL_ADAPTER GLFW_OPENGL_ADAPTER;
+
+    inline RESULT glfw_opengl_adapter_create(GLFW_OPENGL_ADAPTER** adapter, APP_COMPOSITION* composition, const GLFW_OPENGL_OPTIONS* options, const ::LUMGLLIB_LAYER* layers, NUINT count, ::LUMGLLIB_LAYER_ERROR diagnostics, void* diagnostic_context) {
+        return ::horapp_glfw_opengl_adapter_create(adapter, composition, options, layers, count, diagnostics, diagnostic_context);
+    }
+
+    inline RESULT glfw_opengl_adapter_free(GLFW_OPENGL_ADAPTER* adapter) {
+        return ::horapp_glfw_opengl_adapter_free(adapter);
+    }
 
     inline RESULT glfw_opengl_run(const GLFW_OPENGL_OPTIONS* options) {
         return ::horapp_glfw_opengl_run(options);

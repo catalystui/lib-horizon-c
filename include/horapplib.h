@@ -38,6 +38,62 @@ typedef struct HORAPPLIB_LIFECYCLE {
 /** Runs a single-window application from hidden creation through reverse-order teardown. */
 HORAPPLIB_API CATALYST_RESULT horapp_run(const HORAPPLIB_LIFECYCLE* lifecycle, void* context);
 
+#if defined(HORAPPLIB_COMPOSITION_AVAILABLE) && HORAPPLIB_COMPOSITION_AVAILABLE
+
+/** Identifies a running composed application for its borrowed callbacks. */
+typedef struct HORAPPLIB_APP HORAPPLIB_APP;
+
+typedef CATALYST_INT (*HORAPPLIB_APP_RUN)(HORAPPLIB_APP* app, void* context);
+typedef void (*HORAPPLIB_APP_FIRST_FRAME)(HORAPPLIB_APP* app, void* context);
+
+/** Describes owner-thread window creation, event service, and cleanup. */
+typedef struct HORAPPLIB_WINDOW_ROLE {
+    void* context;
+    CATALYST_RESULT (*open)(void* context, HORAPPLIB_APP* app, void** window);
+    CATALYST_RESULT (*poll)(void* window, CATALYST_BOOL* closed, CATALYST_UINT* width, CATALYST_UINT* height);
+    HORAPPLIB_STEP show;
+    CATALYST_RESULT (*wait)(void* window, CATALYST_NUINT milliseconds);
+    CATALYST_RESULT (*close)(void* context, void* window);
+} HORAPPLIB_WINDOW_ROLE;
+
+/** Describes the owner-thread connector and its render-thread binding. */
+typedef struct HORAPPLIB_SURFACE_ROLE {
+    void* context;
+    CATALYST_RESULT (*connect)(void* context, void* window, void** surface);
+    HORAPPLIB_STEP bind;
+    HORAPPLIB_STEP unbind;
+    CATALYST_RESULT (*disconnect)(void* context, void* window, void* surface);
+} HORAPPLIB_SURFACE_ROLE;
+
+/** Describes the render-thread renderer and presentation. */
+typedef struct HORAPPLIB_RENDERER_ROLE {
+    void* context;
+    CATALYST_RESULT (*start)(void* context, void* surface, HORAPPLIB_APP* app, void** renderer);
+    CATALYST_RESULT (*frame)(void* renderer, CATALYST_UINT width, CATALYST_UINT height, CATALYST_BOOL* presented, CATALYST_NUINT* wait_milliseconds);
+    HORAPPLIB_STEP stop;
+} HORAPPLIB_RENDERER_ROLE;
+
+/** Composes a caller-selected window, surface connector, and renderer. */
+typedef struct HORAPPLIB_COMPOSITION {
+    HORAPPLIB_WINDOW_ROLE window;
+    HORAPPLIB_SURFACE_ROLE surface;
+    HORAPPLIB_RENDERER_ROLE renderer;
+    CATALYST_BOOL serialize_native;
+} HORAPPLIB_COMPOSITION;
+
+/** Runs the supplied roles with owner, renderer, and optional application workers. */
+HORAPPLIB_API CATALYST_RESULT horapp_run_composed(const HORAPPLIB_COMPOSITION* composition, HORAPPLIB_APP_RUN run, HORAPPLIB_APP_FIRST_FRAME first_frame, void* context, CATALYST_INT* exit_code);
+
+/** Copies the most recent owner-observed framebuffer dimensions. */
+HORAPPLIB_API void horapp_app_get_framebuffer_size(HORAPPLIB_APP* app, CATALYST_UINT* width, CATALYST_UINT* height);
+
+/** Reports whether the composed application is stopping. */
+HORAPPLIB_API CATALYST_BOOL horapp_app_is_closing(HORAPPLIB_APP* app);
+
+/** Requests an orderly stop with the first explicitly requested application exit code. */
+HORAPPLIB_API void horapp_app_request_exit(HORAPPLIB_APP* app, CATALYST_INT exit_code);
+#endif
+
 #if defined(HORAPPLIB_GLFW_OPENGL) && HORAPPLIB_GLFW_OPENGL
 typedef struct HORAPPLIB_GLFW_OPENGL_OPTIONS {
     CATALYST_UTF8 title;
@@ -50,6 +106,15 @@ typedef struct HORAPPLIB_GLFW_OPENGL_OPTIONS {
     CATALYST_BOOL vsync;
     CATALYST_UINT target_fps;
 } HORAPPLIB_GLFW_OPENGL_OPTIONS;
+
+/** Owns the native role state needed by a caller-owned composition table. */
+typedef struct HORAPPLIB_GLFW_OPENGL_ADAPTER HORAPPLIB_GLFW_OPENGL_ADAPTER;
+
+/** Creates reusable GLFW/OpenGL roles in caller-owned table storage. */
+HORAPPLIB_API CATALYST_RESULT horapp_glfw_opengl_adapter_create(HORAPPLIB_GLFW_OPENGL_ADAPTER** adapter, HORAPPLIB_COMPOSITION* composition, const HORAPPLIB_GLFW_OPENGL_OPTIONS* options, const LUMGLLIB_LAYER* layers, CATALYST_NUINT count, LUMGLLIB_LAYER_ERROR diagnostics, void* diagnostic_context);
+
+/** Releases adapter state after all runs borrowing its roles have returned. */
+HORAPPLIB_API CATALYST_RESULT horapp_glfw_opengl_adapter_free(HORAPPLIB_GLFW_OPENGL_ADAPTER* adapter);
 
 /** Runs a GLFW window with continuous OpenGL rendering until close. */
 HORAPPLIB_API CATALYST_RESULT horapp_glfw_opengl_run(const HORAPPLIB_GLFW_OPENGL_OPTIONS* options);

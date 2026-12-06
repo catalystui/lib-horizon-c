@@ -6,14 +6,32 @@ Runs the lifecycle of a single-window application with caller-provided operation
 **C++ header:** `horapplib.hpp`  
 **C++ namespace:** `catalyst`  
 **Library:** `horapp`  
-**Dependencies:** Catalyst Core (C ABI foundations); the optional GLFW/OpenGL entry also uses Crystal GLFW3, Lumen OpenGL, and Core memory and threading.
+**Dependencies:** Catalyst Core (C ABI foundations). Composition uses Core threading and memory; the GLFW/OpenGL roles also use Crystal GLFW3 and Lumen OpenGL.
 
 ## Usage Notes
 
-Callbacks execute synchronously on the calling thread; callbacks coordinate backend thread ownership. Horizon does not retain the table or context, start threads, select a renderer, or process events outside the wait callback.
+The simple `horapp_run` is synchronous; it does not start threads or select a renderer.
+
+### Threaded Composition
+
+Enable `CATALYST_HORIZON_BUILD_COMPOSITION` for threaded composition without Crystal or Lumen. The GLFW/OpenGL option automatically enables composition as well. Both define `HORAPPLIB_COMPOSITION_AVAILABLE` for consumers.
+
+The owner thread creates the hidden window, connects the surface, services events and shows the window after the renderer presents. The render worker binds the surface, starts and steps the renderer, stops it, and unbinds it. The separate application worker is optional. With a first-frame hook, further rendering waits until the owner has shown the window successfully. `serialize_native` serializes owner poll/show and the render callbacks that access the native drawable. Owner wait is bounded and outside the gate.
+
+A successful creator or one returning a warning must set its non-null output handle. A failed creator must unwind its own partial changes. Horizon unwinds completed stages in reverse and reports the highest severity observed; ties retain the first selected result, with worker results incorporated at join. Disconnect/close do not run if the binding or thread cannot be released safely. If disconnect itself fails, Horizon does not close a potentially borrowed window. Role handles and the app callback context remain borrowed only until their documented lifecycle ends.
+
+The role tables are local to each app. There is no global registry or backend-name lookup. The same host runs the library's GLFW/OpenGL convenience path and caller composites; native handles are exchanged only between compatible roles.
 
 ## Types
 
+- [HORAPPLIB_APP](#horapplib_app)
+- [HORAPPLIB_APP_RUN](#horapplib_app_run)
+- [HORAPPLIB_APP_FIRST_FRAME](#horapplib_app_first_frame)
+- [HORAPPLIB_WINDOW_ROLE](#horapplib_window_role)
+- [HORAPPLIB_SURFACE_ROLE](#horapplib_surface_role)
+- [HORAPPLIB_RENDERER_ROLE](#horapplib_renderer_role)
+- [HORAPPLIB_COMPOSITION](#horapplib_composition)
+- [HORAPPLIB_GLFW_OPENGL_ADAPTER](#horapplib_glfw_opengl_adapter)
 - [HORAPPLIB_STEP](#horapplib_step)
 - [HORAPPLIB_LIFECYCLE](#horapplib_lifecycle)
 - [HORAPPLIB_GLFW_OPENGL_OPTIONS](#horapplib_glfw_opengl_options)
@@ -24,6 +42,12 @@ Callbacks execute synchronously on the calling thread; callbacks coordinate back
 ## Functions
 
 - [horapp_run](#horapp_run)
+- [horapp_run_composed](#horapp_run_composed)
+- [horapp_app_get_framebuffer_size](#horapp_app_get_framebuffer_size)
+- [horapp_app_is_closing](#horapp_app_is_closing)
+- [horapp_app_request_exit](#horapp_app_request_exit)
+- [horapp_glfw_opengl_adapter_create](#horapp_glfw_opengl_adapter_create)
+- [horapp_glfw_opengl_adapter_free](#horapp_glfw_opengl_adapter_free)
 - [horapp_glfw_opengl_run](#horapp_glfw_opengl_run)
 - [horapp_glfw_opengl_run_with_layers](#horapp_glfw_opengl_run_with_layers)
 - [horapp_glfw_opengl_quick_run](#horapp_glfw_opengl_quick_run)
@@ -72,6 +96,125 @@ typedef struct HORAPPLIB_LIFECYCLE {
 `destroy_window`: Releases the window, whether already closed or still open.
 
 **C++ equivalent:** `APP_LIFECYCLE`
+
+### HORAPPLIB_APP
+
+Borrowed running application handle. Do not retain it or publish it to an unrelated thread.
+
+<span data-heading-badge="HORAPPLIB_COMPOSITION_AVAILABLE" data-heading-badge-background="#b4232c" data-heading-badge-color="#ffffff" title="Requires HORAPPLIB_COMPOSITION_AVAILABLE to be 1"></span>
+
+```c
+typedef struct HORAPPLIB_APP HORAPPLIB_APP;
+```
+
+**C++ equivalent:** `APP`
+
+### HORAPPLIB_APP_RUN
+
+Optional application body, run once on its own worker after renderer startup, independently of show. A nonzero result requests exit with that code; zero leaves the app running. Return normally and cooperate with close.
+
+<span data-heading-badge="HORAPPLIB_COMPOSITION_AVAILABLE" data-heading-badge-background="#b4232c" data-heading-badge-color="#ffffff" title="Requires HORAPPLIB_COMPOSITION_AVAILABLE to be 1"></span>
+
+```c
+typedef CATALYST_INT (*HORAPPLIB_APP_RUN)(HORAPPLIB_APP* app, void* context);
+```
+
+**C++ equivalent:** `APP_RUN`
+
+### HORAPPLIB_APP_FIRST_FRAME
+
+Optional callback on the render worker, invoked once after actual presentation and successful owner-thread show. Horizon holds neither the state lock nor the native drawable gate during this callback.
+
+<span data-heading-badge="HORAPPLIB_COMPOSITION_AVAILABLE" data-heading-badge-background="#b4232c" data-heading-badge-color="#ffffff" title="Requires HORAPPLIB_COMPOSITION_AVAILABLE to be 1"></span>
+
+```c
+typedef void (*HORAPPLIB_APP_FIRST_FRAME)(HORAPPLIB_APP* app, void* context);
+```
+
+**C++ equivalent:** `APP_FIRST_FRAME`
+
+### HORAPPLIB_WINDOW_ROLE
+
+Required owner-thread callbacks. **Fields:** `context` is borrowed role configuration. `open` creates a hidden window; it may use the app to signal close while the window is live. `poll` pumps events and returns close intent and drawable extent (zeros when not drawable). `show` makes the window visible. `wait` waits for up to the supplied milliseconds without accessing serialized native state and may time out normally. `close` destroys the window after surface disconnection; it receives the same configuration as open.
+
+<span data-heading-badge="HORAPPLIB_COMPOSITION_AVAILABLE" data-heading-badge-background="#b4232c" data-heading-badge-color="#ffffff" title="Requires HORAPPLIB_COMPOSITION_AVAILABLE to be 1"></span>
+
+```c
+typedef struct HORAPPLIB_WINDOW_ROLE {
+    void* context;
+    CATALYST_RESULT (*open)(void* context, HORAPPLIB_APP* app, void** window);
+    CATALYST_RESULT (*poll)(void* window, CATALYST_BOOL* closed, CATALYST_UINT* width, CATALYST_UINT* height);
+    HORAPPLIB_STEP show;
+    CATALYST_RESULT (*wait)(void* window, CATALYST_NUINT milliseconds);
+    CATALYST_RESULT (*close)(void* context, void* window);
+} HORAPPLIB_WINDOW_ROLE;
+```
+
+**C++ equivalent:** `APP_WINDOW_ROLE`
+
+### HORAPPLIB_SURFACE_ROLE
+
+Required surface callbacks. **Fields:** `context` holds connector settings. `connect` receives the window and produces a surface on the owner thread. `bind` and `unbind` establish and release the current render-thread binding, and may be ordinary no-ops if the surface needs no current binding. `disconnect` runs on the owner thread after worker completion and releases the surface for that window.
+
+<span data-heading-badge="HORAPPLIB_COMPOSITION_AVAILABLE" data-heading-badge-background="#b4232c" data-heading-badge-color="#ffffff" title="Requires HORAPPLIB_COMPOSITION_AVAILABLE to be 1"></span>
+
+```c
+typedef struct HORAPPLIB_SURFACE_ROLE {
+    void* context;
+    CATALYST_RESULT (*connect)(void* context, void* window, void** surface);
+    HORAPPLIB_STEP bind;
+    HORAPPLIB_STEP unbind;
+    CATALYST_RESULT (*disconnect)(void* context, void* window, void* surface);
+} HORAPPLIB_SURFACE_ROLE;
+```
+
+**C++ equivalent:** `APP_SURFACE_ROLE`
+
+### HORAPPLIB_RENDERER_ROLE
+
+Required rendering callbacks run on the dedicated render worker. **Fields:** `context` holds renderer settings. `start` receives the bound surface and produces a renderer. `frame` receives the latest owner-observed drawable extent; set `presented` true only after actual presentation (including a recoverable warning following successful presentation), and `wait_milliseconds` to the desired delay before stepping again (zero for immediate recheck). `stop` releases the renderer before surface unbind.
+
+<span data-heading-badge="HORAPPLIB_COMPOSITION_AVAILABLE" data-heading-badge-background="#b4232c" data-heading-badge-color="#ffffff" title="Requires HORAPPLIB_COMPOSITION_AVAILABLE to be 1"></span>
+
+```c
+typedef struct HORAPPLIB_RENDERER_ROLE {
+    void* context;
+    CATALYST_RESULT (*start)(void* context, void* surface, HORAPPLIB_APP* app, void** renderer);
+    CATALYST_RESULT (*frame)(void* renderer, CATALYST_UINT width, CATALYST_UINT height, CATALYST_BOOL* presented, CATALYST_NUINT* wait_milliseconds);
+    HORAPPLIB_STEP stop;
+} HORAPPLIB_RENDERER_ROLE;
+```
+
+**C++ equivalent:** `APP_RENDERER_ROLE`
+
+### HORAPPLIB_COMPOSITION
+
+Caller-owned role tables and a flag for serializing native window and rendering operations. The tables and their configurations remain borrowed and unmodified during the run.
+
+<span data-heading-badge="HORAPPLIB_COMPOSITION_AVAILABLE" data-heading-badge-background="#b4232c" data-heading-badge-color="#ffffff" title="Requires HORAPPLIB_COMPOSITION_AVAILABLE to be 1"></span>
+
+```c
+typedef struct HORAPPLIB_COMPOSITION {
+    HORAPPLIB_WINDOW_ROLE window;
+    HORAPPLIB_SURFACE_ROLE surface;
+    HORAPPLIB_RENDERER_ROLE renderer;
+    CATALYST_BOOL serialize_native;
+} HORAPPLIB_COMPOSITION;
+```
+
+**C++ equivalent:** `APP_COMPOSITION`
+
+### HORAPPLIB_GLFW_OPENGL_ADAPTER
+
+Opaque state owned by the caller through adapter creation and release. Its GLFW/OpenGL role table may be copied, but all copies borrow the same adapter.
+
+<span data-heading-badge="HORAPPLIB_GLFW_OPENGL" data-heading-badge-background="#b4232c" data-heading-badge-color="#ffffff" title="Requires HORAPPLIB_GLFW_OPENGL to be 1"></span>
+
+```c
+typedef struct HORAPPLIB_GLFW_OPENGL_ADAPTER HORAPPLIB_GLFW_OPENGL_ADAPTER;
+```
+
+**C++ equivalent:** `GLFW_OPENGL_ADAPTER`
 
 ### HORAPPLIB_GLFW_OPENGL_OPTIONS
 
@@ -159,6 +302,93 @@ Reports the first callback result of the most severe level observed, ignoring su
 | `0xSS0107DD` | Selected callback status | destroy window | Callback detail |
 
 **C++ equivalent:** `app_run`
+
+### horapp_run_composed
+
+Runs the three supplied roles until close or failure. Each role table and its callbacks must be initialized and the exchanged handles compatible. The optional application body and first-frame hook share a caller context and may execute concurrently. Maintain storage until the call returns. `exit_code` is a required writable output, initialized to zero, independent of the operational Result. Called on the window owner; use the OS main thread where required. See Threaded Composition for failure and lifetime rules.
+
+<span data-heading-badge="HORAPPLIB_COMPOSITION_AVAILABLE" data-heading-badge-background="#b4232c" data-heading-badge-color="#ffffff" title="Requires HORAPPLIB_COMPOSITION_AVAILABLE to be 1"></span>
+
+```c
+CATALYST_RESULT horapp_run_composed(const HORAPPLIB_COMPOSITION* composition, HORAPPLIB_APP_RUN run, HORAPPLIB_APP_FIRST_FRAME first_frame, void* context, CATALYST_INT* exit_code);
+```
+
+**C++ equivalent:** `app_run_composed`
+
+**Context:** `0x05`. `0x00050000` means completion regardless of the application exit code. Operational failures preserve the selected status and detail bytes.
+
+| Operation | Stage |
+| --- | --- |
+| `0x01`, `0x02`, `0x28` | Allocate host; create state monitor and optional native gate |
+| `0x04`, `0x06` | Hidden window creation; connect surface |
+| `0x07`–`0x09` | Capture process, create and start render worker |
+| `0x0A`, `0x0C`, `0x0D` | Poll, show and wait on owner |
+| `0x0E`, `0x2A`, `0x11`, `0x2B`, `0x14` | Bind, start renderer, frame, stop renderer, unbind |
+| `0x12`, `0x13` | Wait for drawable or show; wait until next rendering opportunity |
+| `0x23`–`0x27` | Create/start/join/safely wait for/free app worker |
+| `0x15`, `0x16`, `0x22` | Join/free render worker; wait for borrowed state on join failure |
+| `0x17`, `0x18`, `0x1A` | Free process; disconnect surface; close window |
+| `0x1B`, `0x1C`, `0x29` | Free state monitor, storage and optional native gate |
+
+### horapp_app_get_framebuffer_size
+
+Copies the latest owner-observed drawable dimensions under Horizon synchronization. Both are zero before the first poll. Requires an active borrowed app and writable dimension outputs.
+
+<span data-heading-badge="HORAPPLIB_COMPOSITION_AVAILABLE" data-heading-badge-background="#b4232c" data-heading-badge-color="#ffffff" title="Requires HORAPPLIB_COMPOSITION_AVAILABLE to be 1"></span>
+
+```c
+void horapp_app_get_framebuffer_size(HORAPPLIB_APP* app, CATALYST_UINT* width, CATALYST_UINT* height);
+```
+
+**C++ equivalent:** `app_get_framebuffer_size`
+
+### horapp_app_is_closing
+
+Returns true once shutdown is requested or rendering has stopped. Requires an active borrowed app.
+
+<span data-heading-badge="HORAPPLIB_COMPOSITION_AVAILABLE" data-heading-badge-background="#b4232c" data-heading-badge-color="#ffffff" title="Requires HORAPPLIB_COMPOSITION_AVAILABLE to be 1"></span>
+
+```c
+CATALYST_BOOL horapp_app_is_closing(HORAPPLIB_APP* app);
+```
+
+**C++ equivalent:** `app_is_closing`
+
+### horapp_app_request_exit
+
+Requests orderly shutdown. First explicit exit code wins, including zero. Requires an active borrowed app.
+
+<span data-heading-badge="HORAPPLIB_COMPOSITION_AVAILABLE" data-heading-badge-background="#b4232c" data-heading-badge-color="#ffffff" title="Requires HORAPPLIB_COMPOSITION_AVAILABLE to be 1"></span>
+
+```c
+void horapp_app_request_exit(HORAPPLIB_APP* app, CATALYST_INT exit_code);
+```
+
+**C++ equivalent:** `app_request_exit`
+
+### horapp_glfw_opengl_adapter_create
+
+Uses writable adapter and composition outputs. Only success or warning populates the outputs. The caller may replace a role in the returned table; GLFW window and surface handles are a Crystal GLFW/OpenGL window and a bound `CRYWNLIB_GLFW_OPENGL_CONTEXT`, respectively. A substituting renderer may wrap the provided renderer callbacks without accessing raw GLFW or GL. The table does not open a window until the composed run. Valid options, title and any layer/diagnostic storage must remain available through the last run; `layers` may be null only for count zero. Do not use one adapter in overlapping runs. Context `0x06`: success `0x00`, count overflow `0x01`, allocation `0x02`.
+
+<span data-heading-badge="HORAPPLIB_GLFW_OPENGL" data-heading-badge-background="#b4232c" data-heading-badge-color="#ffffff" title="Requires HORAPPLIB_GLFW_OPENGL to be 1"></span>
+
+```c
+CATALYST_RESULT horapp_glfw_opengl_adapter_create(HORAPPLIB_GLFW_OPENGL_ADAPTER** adapter, HORAPPLIB_COMPOSITION* composition, const HORAPPLIB_GLFW_OPENGL_OPTIONS* options, const LUMGLLIB_LAYER* layers, CATALYST_NUINT count, LUMGLLIB_LAYER_ERROR diagnostics, void* diagnostic_context);
+```
+
+**C++ equivalent:** `glfw_opengl_adapter_create`
+
+### horapp_glfw_opengl_adapter_free
+
+Use an initialized adapter only after all synchronous runs borrowing its roles have returned. No copied roles may be called after freeing their adapter. Context `0x07`: success `0x00`, underlying release problem `0x01`.
+
+<span data-heading-badge="HORAPPLIB_GLFW_OPENGL" data-heading-badge-background="#b4232c" data-heading-badge-color="#ffffff" title="Requires HORAPPLIB_GLFW_OPENGL to be 1"></span>
+
+```c
+CATALYST_RESULT horapp_glfw_opengl_adapter_free(HORAPPLIB_GLFW_OPENGL_ADAPTER* adapter);
+```
+
+**C++ equivalent:** `glfw_opengl_adapter_free`
 
 ### horapp_glfw_opengl_run
 

@@ -6,7 +6,7 @@ Runs the lifecycle of a single-window application with caller-provided operation
 **C++ header:** `horapplib.hpp`  
 **C++ namespace:** `catalyst`  
 **Library:** `horapp`  
-**Dependencies:** Catalyst Core (C ABI foundations); the optional GLFW/OpenGL entry also uses Crystal GLFW3, Lumen OpenGL, and Core threading.
+**Dependencies:** Catalyst Core (C ABI foundations); the optional GLFW/OpenGL entry also uses Crystal GLFW3, Lumen OpenGL, and Core memory and threading.
 
 ## Usage Notes
 
@@ -125,7 +125,7 @@ Reports the first callback result of the most severe level observed, ignoring su
 
 ### horapp_glfw_opengl_run
 
-Runs a GLFW/OpenGL window on the Crystal owner thread. Presents the first frame before showing the window, then services input and renders until closure. The renderer lifecycle ends and the close subscription is removed before the window is released. Crystal owns the surface and event pump; Lumen owns bounds, clearing, presentation, and frame scheduling.
+Runs a GLFW/OpenGL window with a dedicated render worker. The caller owns GLFW window operations and pumps events; the worker owns the current OpenGL context, Lumen, VSync, and presentation. The owner shares framebuffer dimensions with the worker and shows the window only after the first successful presentation.
 
 <span data-heading-badge="HORAPPLIB_GLFW_OPENGL" data-heading-badge-background="#b4232c" data-heading-badge-color="#ffffff" title="Requires HORAPPLIB_GLFW_OPENGL to be 1"></span>
 
@@ -136,7 +136,9 @@ CATALYST_RESULT horapp_glfw_opengl_run(const HORAPPLIB_GLFW_OPENGL_OPTIONS* opti
 **Parameters:**\
 `options`: Non-null pointer to options. The options and title storage must remain valid throughout the call. Call on the Linux x64 GLFW owner thread with a real display and do not call from a Crystal event callback.
 
-The application returns without showing the window if the initial framebuffer cannot be presented. During later iterations, a minimized framebuffer or a frame that is not yet due is not a failure. Horizon uses Lumen’s remaining frame time to wait on the window dispatcher, capped at four milliseconds so lower frame rates do not delay native event processing. VSync warnings are retained without stopping the frame loop; more severe failures supersede warnings.
+The worker waits while the framebuffer has no drawable size. The Lumen frame deadline guides short render waits without blocking owner-thread event delivery. VSync warnings do not stop rendering. A close request stops the worker without immediately destroying its native context; normally the worker detaches, the owner joins it, and the context loan, close subscription, window, and synchronization state are released.
+
+If setup or rendering reports a failure, remaining forward work stops and Horizon releases resources when it can establish safe ownership. If a join or release fails, dependent state is retained rather than risking use after release. The returned diagnostic is the most severe observed; ties favor the owner result already recorded before the worker or later cleanup result is collected.
 
 To build the entry, enable `CATALYST_HORIZON_BUILD_GLFW_OPENGL` and add the GLFW-enabled Crystal and OpenGL-enabled Lumen projects before Horizon. The resulting CMake target defines `HORAPPLIB_GLFW_OPENGL` for consumers. This entry is available only for Linux x64 with OpenGL-capable GLFW.
 
@@ -145,13 +147,34 @@ To build the entry, enable `CATALYST_HORIZON_BUILD_GLFW_OPENGL` and add the GLFW
 | Result | Status | Operation | Detail |
 | --- | --- | --- | --- |
 | `0x00020000` | Success | Completed the GLFW/OpenGL app | — |
-| `0xSS0201DD` | Selected dependency status | Create hidden window | Dependency detail |
-| `0xSS0202DD` | Selected dependency status | Set up renderer | Dependency detail |
-| `0xSS0203DD` | Selected dependency status | Present first frame | Dependency detail |
-| `0x82020301` | Invalid state | Present first frame | The initial framebuffer was not presented |
-| `0xSS0204DD` | Selected dependency status | Show window | Dependency detail |
-| `0xSS0205DD` | Selected dependency status | Pump and render until close | Dependency detail |
-| `0xSS0207DD` | Selected dependency status | Release window | Dependency detail |
+| `0xSS0201DD` | Selected dependency status | Allocate application state | Dependency detail |
+| `0xSS0202DD` | Selected dependency status | Create the monitor | Dependency detail |
+| `0xSS0203DD` | Selected dependency status | Initialize the logical window | Dependency detail |
+| `0xSS0204DD` | Selected dependency status | Create the hidden GLFW/OpenGL window | Dependency detail |
+| `0xSS0205DD` | Selected dependency status | Subscribe to close requests | Dependency detail |
+| `0xSS0206DD` | Selected dependency status | Acquire the render context loan | Dependency detail |
+| `0xSS0207DD` | Selected dependency status | Capture the process | Dependency detail |
+| `0xSS0208DD` | Selected dependency status | Create the render worker | Dependency detail |
+| `0xSS0209DD` | Selected dependency status | Start the render worker | Dependency detail |
+| `0xSS020ADD` | Selected dependency status | Pump native events and owner work | Dependency detail |
+| `0xSS020BDD` | Selected dependency status | Read the framebuffer dimensions | Dependency detail |
+| `0xSS020CDD` | Selected dependency status | Show the window after first presentation | Dependency detail |
+| `0xSS020DDD` | Selected dependency status | Wait on the owner dispatcher | Dependency detail |
+| `0xSS020EDD` | Selected dependency status | Bind the worker context | Dependency detail |
+| `0xSS020FDD` | Selected dependency status | Apply the VSync request | Dependency detail |
+| `0xSS0210DD` | Selected dependency status | Configure the frame cap | Dependency detail |
+| `0xSS0211DD` | Selected dependency status | Render and present a frame | Dependency detail |
+| `0xSS0212DD` | Selected dependency status | Wait for drawable bounds or stop | Dependency detail |
+| `0xSS0213DD` | Selected dependency status | Wait for the next frame or stop | Dependency detail |
+| `0xSS0214DD` | Selected dependency status | Detach the worker context | Dependency detail |
+| `0xSS0215DD` | Selected dependency status | Join the render worker | Dependency detail |
+| `0xSS0216DD` | Selected dependency status | Free the render thread record | Dependency detail |
+| `0xSS0217DD` | Selected dependency status | Free the captured process record | Dependency detail |
+| `0xSS0218DD` | Selected dependency status | Release the context loan | Dependency detail |
+| `0xSS0219DD` | Selected dependency status | Remove the close subscription | Dependency detail |
+| `0xSS021ADD` | Selected dependency status | Release the window | Dependency detail |
+| `0xSS021BDD` | Selected dependency status | Release the monitor | Dependency detail |
+| `0xSS021CDD` | Selected dependency status | Release the application state | Dependency detail |
 
 `SS` is the reported warning, error, or fatal status byte and `DD` is its detail byte.
 

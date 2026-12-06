@@ -27,6 +27,7 @@ The role tables are local to each app. There is no global registry or backend-na
 - [HORAPPLIB_APP](#horapplib_app)
 - [HORAPPLIB_APP_RUN](#horapplib_app_run)
 - [HORAPPLIB_APP_FIRST_FRAME](#horapplib_app_first_frame)
+- [HORAPPLIB_RENDER_COMMAND](#horapplib_render_command)
 - [HORAPPLIB_WINDOW_ROLE](#horapplib_window_role)
 - [HORAPPLIB_SURFACE_ROLE](#horapplib_surface_role)
 - [HORAPPLIB_RENDERER_ROLE](#horapplib_renderer_role)
@@ -43,6 +44,7 @@ The role tables are local to each app. There is no global registry or backend-na
 
 - [horapp_run](#horapp_run)
 - [horapp_run_composed](#horapp_run_composed)
+- [horapp_app_run_renderer_command](#horapp_app_run_renderer_command)
 - [horapp_app_get_framebuffer_size](#horapp_app_get_framebuffer_size)
 - [horapp_app_is_closing](#horapp_app_is_closing)
 - [horapp_app_request_exit](#horapp_app_request_exit)
@@ -52,6 +54,11 @@ The role tables are local to each app. There is no global registry or backend-na
 - [horapp_glfw_opengl_run_with_layers](#horapp_glfw_opengl_run_with_layers)
 - [horapp_glfw_opengl_quick_run](#horapp_glfw_opengl_quick_run)
 - [horapp_glfw_opengl_quick_run_with_first_frame](#horapp_glfw_opengl_quick_run_with_first_frame)
+- [horapp_glfw_opengl_quick_run_with_renderer_controls](#horapp_glfw_opengl_quick_run_with_renderer_controls)
+- [horapp_glfw_quick_register_layer](#horapp_glfw_quick_register_layer)
+- [horapp_glfw_quick_unregister_layer](#horapp_glfw_quick_unregister_layer)
+- [horapp_glfw_quick_render](#horapp_glfw_quick_render)
+- [horapp_glfw_quick_clear](#horapp_glfw_quick_clear)
 - [horapp_glfw_quick_get_window](#horapp_glfw_quick_get_window)
 - [horapp_glfw_quick_get_framebuffer_size](#horapp_glfw_quick_get_framebuffer_size)
 - [horapp_glfw_quick_set_clear_color](#horapp_glfw_quick_set_clear_color)
@@ -132,6 +139,16 @@ typedef void (*HORAPPLIB_APP_FIRST_FRAME)(HORAPPLIB_APP* app, void* context);
 ```
 
 **C++ equivalent:** `APP_FIRST_FRAME`
+
+### HORAPPLIB_RENDER_COMMAND
+
+Runs on the active renderer's worker between frames, with the renderer handle produced by the selected renderer role. It receives current owner-observed framebuffer dimensions (possibly zero) and an output initialized to false. Set `*presented` only after successfully presenting; a successful or warning command may provide the first presentation. The handle is borrowed during the callback only. The host monitor is not held, but a composed native drawable gate applies when selected. Do not wait for the owner, the same command's application body, or another synchronous render command.
+
+```c
+typedef CATALYST_RESULT (*HORAPPLIB_RENDER_COMMAND)(void* renderer, void* context, CATALYST_UINT width, CATALYST_UINT height, CATALYST_BOOL* presented);
+```
+
+**C++ equivalent:** `APP_RENDER_COMMAND`
 
 ### HORAPPLIB_WINDOW_ROLE
 
@@ -329,6 +346,16 @@ CATALYST_RESULT horapp_run_composed(const HORAPPLIB_COMPOSITION* composition, HO
 | `0x15`, `0x16`, `0x22` | Join/free render worker; wait for borrowed state on join failure |
 | `0x17`, `0x18`, `0x1A` | Free process; disconnect surface; close window |
 | `0x1B`, `0x1C`, `0x29` | Free state monitor, storage and optional native gate |
+
+### horapp_app_run_renderer_command
+
+Runs a command synchronously from this application's `run` body, not from an owner, render-worker, first-frame, layer or diagnostic callback. The command must return normally; its context is borrowed until this call returns, including shutdown. The render worker either takes the command and completes it before the caller returns, or cancels a queued command when closing. Commands can run even for zero framebuffer extent; commands that draw must handle it. Results preserve a completed command's status and detail without turning its failure into a host lifecycle failure. Context `0x08`: renderer unavailable `0x01`, queued command interrupted `0x02`, monitor wait failure `0x03`, completed command `0x04`.
+
+```c
+CATALYST_RESULT horapp_app_run_renderer_command(HORAPPLIB_APP* app, HORAPPLIB_RENDER_COMMAND command, void* context);
+```
+
+**C++ equivalent:** `app_run_renderer_command`
 
 ### horapp_app_get_framebuffer_size
 
@@ -593,6 +620,56 @@ CATALYST_RESULT horapp_glfw_opengl_quick_run_with_first_frame(const HORAPPLIB_GL
 **Context:** `0x04`  
 **Results:** As for [horapp_glfw_opengl_quick_run](#horapp_glfw_opengl_quick_run).  
 **C++ equivalent:** `glfw_opengl_quick_run_with_first_frame`
+
+### horapp_glfw_opengl_quick_run_with_renderer_controls
+
+Runs QuickWindow with the same body, first-frame, and exit semantics, and reserves a fixed capacity for live layers. `layer_capacity` is in layers; zero does not allocate layer storage. Each layer is registered in order by the body. Context `0x0D` follows the same operation table as the other GLFW QuickWindow entries.
+
+```c
+CATALYST_RESULT horapp_glfw_opengl_quick_run_with_renderer_controls(const HORAPPLIB_GLFW_OPENGL_OPTIONS* options, CATALYST_NUINT layer_capacity, HORAPPLIB_GLFW_QUICK_RUN run, HORAPPLIB_GLFW_QUICK_FIRST_FRAME first_frame, void* context, CATALYST_INT* exit_code);
+```
+
+**C++ equivalent:** `glfw_opengl_quick_run_with_renderer_controls`
+
+### horapp_glfw_quick_register_layer
+
+Use only in the QuickWindow body. Copies the layer record and borrows its context until successful removal or the end of the run. Registering the same callback and context again is a successful no-op; registering a new layer beyond reserved capacity fails without changing the order. Context `0x09` forwards the [render command operation](#horapp_app_run_renderer_command), status and detail.
+
+```c
+CATALYST_RESULT horapp_glfw_quick_register_layer(HORAPPLIB_GLFW_QUICK_APP* app, const LUMGLLIB_LAYER* layer);
+```
+
+**C++ equivalent:** `glfw_quick_register_layer`
+
+### horapp_glfw_quick_unregister_layer
+
+Use only in the QuickWindow body. `removed` is required, and is set false when the layer is absent or the command does not remove it. After successful removal, no later frame uses that registration. Context `0x0A` forwards the [render command operation](#horapp_app_run_renderer_command), status and detail.
+
+```c
+CATALYST_RESULT horapp_glfw_quick_unregister_layer(HORAPPLIB_GLFW_QUICK_APP* app, const LUMGLLIB_LAYER* layer, CATALYST_BOOL* removed);
+```
+
+**C++ equivalent:** `glfw_quick_unregister_layer`
+
+### horapp_glfw_quick_render
+
+Use only in the QuickWindow body. Runs normal layer rendering and presents immediately without waiting for the software cap or changing it. Context `0x0B` forwards the [render command operation](#horapp_app_run_renderer_command), status and detail.
+
+```c
+CATALYST_RESULT horapp_glfw_quick_render(HORAPPLIB_GLFW_QUICK_APP* app);
+```
+
+**C++ equivalent:** `glfw_quick_render`
+
+### horapp_glfw_quick_clear
+
+Use only in the QuickWindow body. Clears color and optionally depth, without drawing layers, and immediately presents this clear. It does not replace the background color used by subsequent continuous frames. Context `0x0C` forwards the [render command operation](#horapp_app_run_renderer_command), status and detail.
+
+```c
+CATALYST_RESULT horapp_glfw_quick_clear(HORAPPLIB_GLFW_QUICK_APP* app, LUMRDLIB_PIXEL color, CATALYST_BOOL depth);
+```
+
+**C++ equivalent:** `glfw_quick_clear`
 
 ### horapp_glfw_quick_get_window
 

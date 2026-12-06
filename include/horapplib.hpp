@@ -16,6 +16,7 @@ namespace catalyst {
     typedef ::HORAPPLIB_APP APP;
     typedef ::HORAPPLIB_APP_RUN APP_RUN;
     typedef ::HORAPPLIB_APP_FIRST_FRAME APP_FIRST_FRAME;
+    typedef ::HORAPPLIB_RENDER_COMMAND APP_RENDER_COMMAND;
     typedef ::HORAPPLIB_WINDOW_ROLE APP_WINDOW_ROLE;
     typedef ::HORAPPLIB_SURFACE_ROLE APP_SURFACE_ROLE;
     typedef ::HORAPPLIB_RENDERER_ROLE APP_RENDERER_ROLE;
@@ -23,6 +24,10 @@ namespace catalyst {
 
     inline RESULT app_run_composed(const APP_COMPOSITION* composition, APP_RUN run, APP_FIRST_FRAME first_frame, void* context, INT* exit_code) {
         return ::horapp_run_composed(composition, run, first_frame, context, exit_code);
+    }
+
+    inline RESULT app_run_renderer_command(APP* app, APP_RENDER_COMMAND command, void* context) {
+        return ::horapp_app_run_renderer_command(app, command, context);
     }
 
     inline void app_get_framebuffer_size(APP* app, UINT* width, UINT* height) {
@@ -67,6 +72,26 @@ namespace catalyst {
 
     inline RESULT glfw_opengl_quick_run_with_first_frame(const GLFW_OPENGL_OPTIONS* options, GLFW_QUICK_RUN run, GLFW_QUICK_FIRST_FRAME first_frame, void* context, INT* exit_code) {
         return ::horapp_glfw_opengl_quick_run_with_first_frame(options, run, first_frame, context, exit_code);
+    }
+
+    inline RESULT glfw_opengl_quick_run_with_renderer_controls(const GLFW_OPENGL_OPTIONS* options, NUINT layer_capacity, GLFW_QUICK_RUN run, GLFW_QUICK_FIRST_FRAME first_frame, void* context, INT* exit_code) {
+        return ::horapp_glfw_opengl_quick_run_with_renderer_controls(options, layer_capacity, run, first_frame, context, exit_code);
+    }
+
+    inline RESULT glfw_quick_register_layer(GLFW_QUICK_APP* app, const ::LUMGLLIB_LAYER* layer) {
+        return ::horapp_glfw_quick_register_layer(app, layer);
+    }
+
+    inline RESULT glfw_quick_unregister_layer(GLFW_QUICK_APP* app, const ::LUMGLLIB_LAYER* layer, BOOL* removed) {
+        return ::horapp_glfw_quick_unregister_layer(app, layer, removed);
+    }
+
+    inline RESULT glfw_quick_render(GLFW_QUICK_APP* app) {
+        return ::horapp_glfw_quick_render(app);
+    }
+
+    inline RESULT glfw_quick_clear(GLFW_QUICK_APP* app, ::LUMRDLIB_PIXEL color, BOOL depth) {
+        return ::horapp_glfw_quick_clear(app, color, depth);
     }
 
     inline const ::CRYWNLIB_WINDOW* glfw_quick_get_window(const GLFW_QUICK_APP* app) {

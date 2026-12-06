@@ -46,6 +46,9 @@ typedef struct HORAPPLIB_APP HORAPPLIB_APP;
 typedef CATALYST_INT (*HORAPPLIB_APP_RUN)(HORAPPLIB_APP* app, void* context);
 typedef void (*HORAPPLIB_APP_FIRST_FRAME)(HORAPPLIB_APP* app, void* context);
 
+/** Performs one application-requested command on the active render worker. */
+typedef CATALYST_RESULT (*HORAPPLIB_RENDER_COMMAND)(void* renderer, void* context, CATALYST_UINT width, CATALYST_UINT height, CATALYST_BOOL* presented);
+
 /** Describes owner-thread window creation, event service, and cleanup. */
 typedef struct HORAPPLIB_WINDOW_ROLE {
     void* context;
@@ -83,6 +86,9 @@ typedef struct HORAPPLIB_COMPOSITION {
 
 /** Runs the supplied roles with owner, renderer, and optional application workers. */
 HORAPPLIB_API CATALYST_RESULT horapp_run_composed(const HORAPPLIB_COMPOSITION* composition, HORAPPLIB_APP_RUN run, HORAPPLIB_APP_FIRST_FRAME first_frame, void* context, CATALYST_INT* exit_code);
+
+/** Runs an application-body command synchronously between render frames. */
+HORAPPLIB_API CATALYST_RESULT horapp_app_run_renderer_command(HORAPPLIB_APP* app, HORAPPLIB_RENDER_COMMAND command, void* context);
 
 /** Copies the most recent owner-observed framebuffer dimensions. */
 HORAPPLIB_API void horapp_app_get_framebuffer_size(HORAPPLIB_APP* app, CATALYST_UINT* width, CATALYST_UINT* height);
@@ -138,6 +144,21 @@ typedef void (*HORAPPLIB_GLFW_QUICK_FIRST_FRAME)(HORAPPLIB_GLFW_QUICK_APP* app, 
 
 /** Runs QuickWindow with an optional one-shot first-frame callback. */
 HORAPPLIB_API CATALYST_RESULT horapp_glfw_opengl_quick_run_with_first_frame(const HORAPPLIB_GLFW_OPENGL_OPTIONS* options, HORAPPLIB_GLFW_QUICK_RUN run, HORAPPLIB_GLFW_QUICK_FIRST_FRAME first_frame, void* context, CATALYST_INT* exit_code);
+
+/** Runs QuickWindow with application-thread render controls and bounded dynamic layer storage. */
+HORAPPLIB_API CATALYST_RESULT horapp_glfw_opengl_quick_run_with_renderer_controls(const HORAPPLIB_GLFW_OPENGL_OPTIONS* options, CATALYST_NUINT layer_capacity, HORAPPLIB_GLFW_QUICK_RUN run, HORAPPLIB_GLFW_QUICK_FIRST_FRAME first_frame, void* context, CATALYST_INT* exit_code);
+
+/** Synchronously appends a layer to the active renderer from the QuickWindow body. */
+HORAPPLIB_API CATALYST_RESULT horapp_glfw_quick_register_layer(HORAPPLIB_GLFW_QUICK_APP* app, const LUMGLLIB_LAYER* layer);
+
+/** Synchronously removes a layer from the active renderer from the QuickWindow body. */
+HORAPPLIB_API CATALYST_RESULT horapp_glfw_quick_unregister_layer(HORAPPLIB_GLFW_QUICK_APP* app, const LUMGLLIB_LAYER* layer, CATALYST_BOOL* removed);
+
+/** Renders and presents an immediate frame on the active QuickWindow renderer. */
+HORAPPLIB_API CATALYST_RESULT horapp_glfw_quick_render(HORAPPLIB_GLFW_QUICK_APP* app);
+
+/** Immediately clears and presents color and optionally depth without drawing layers. */
+HORAPPLIB_API CATALYST_RESULT horapp_glfw_quick_clear(HORAPPLIB_GLFW_QUICK_APP* app, LUMRDLIB_PIXEL color, CATALYST_BOOL depth);
 
 /** Borrows the Crystal window for passive inspection during a QuickWindow callback. */
 HORAPPLIB_API const struct CRYWNLIB_WINDOW* horapp_glfw_quick_get_window(const HORAPPLIB_GLFW_QUICK_APP* app);

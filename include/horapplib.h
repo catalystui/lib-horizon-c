@@ -56,6 +56,32 @@ HORAPPLIB_API CATALYST_RESULT horapp_glfw_opengl_run(const HORAPPLIB_GLFW_OPENGL
 
 /** Runs a GLFW/OpenGL window with ordered layers registered by its render worker. */
 HORAPPLIB_API CATALYST_RESULT horapp_glfw_opengl_run_with_layers(const HORAPPLIB_GLFW_OPENGL_OPTIONS* options, const LUMGLLIB_LAYER* layers, CATALYST_NUINT count, LUMGLLIB_LAYER_ERROR diagnostics, void* diagnostic_context);
+
+struct CRYWNLIB_WINDOW;
+
+/** Identifies the running application borrowed by the QuickWindow callback. */
+typedef struct HORAPPLIB_GLFW_QUICK_APP HORAPPLIB_GLFW_QUICK_APP;
+
+/** Runs the caller's application body and returns its application exit code. */
+typedef CATALYST_INT (*HORAPPLIB_GLFW_QUICK_RUN)(HORAPPLIB_GLFW_QUICK_APP* app, void* context);
+
+/** Runs a QuickWindow application with an optional caller-worker body and an application exit code. */
+HORAPPLIB_API CATALYST_RESULT horapp_glfw_opengl_quick_run(const HORAPPLIB_GLFW_OPENGL_OPTIONS* options, HORAPPLIB_GLFW_QUICK_RUN run, void* context, CATALYST_INT* exit_code);
+
+/** Borrows the Crystal window for passive inspection during the application body. */
+HORAPPLIB_API const struct CRYWNLIB_WINDOW* horapp_glfw_quick_get_window(const HORAPPLIB_GLFW_QUICK_APP* app);
+
+/** Copies the latest owner-observed framebuffer dimensions. */
+HORAPPLIB_API void horapp_glfw_quick_get_framebuffer_size(HORAPPLIB_GLFW_QUICK_APP* app, CATALYST_UINT* width, CATALYST_UINT* height);
+
+/** Sets the clear color sampled by the render worker on its next frame. */
+HORAPPLIB_API void horapp_glfw_quick_set_clear_color(HORAPPLIB_GLFW_QUICK_APP* app, LUMRDLIB_PIXEL color);
+
+/** Reports whether the application is stopping. */
+HORAPPLIB_API CATALYST_BOOL horapp_glfw_quick_is_closing(HORAPPLIB_GLFW_QUICK_APP* app);
+
+/** Requests orderly application exit and records the first requested exit code. */
+HORAPPLIB_API void horapp_glfw_quick_request_exit(HORAPPLIB_GLFW_QUICK_APP* app, CATALYST_INT exit_code);
 #endif
 
 #ifdef __cplusplus

@@ -61,6 +61,7 @@ CATALYST_RESULT horapp_run(const HORAPPLIB_LIFECYCLE* lifecycle, void* context) 
 enum {
     HORAPP_CONTEXT_GLFW_OPENGL_RUN = 0x02,
     HORAPP_CONTEXT_GLFW_OPENGL_RUN_WITH_LAYERS = 0x03,
+    HORAPP_CONTEXT_GLFW_OPENGL_QUICK_RUN = 0x04,
     HORAPP_GLFW_ALLOCATE = 0x01,
     HORAPP_GLFW_MONITOR_CREATE = 0x02,
     HORAPP_GLFW_WINDOW_INIT = 0x03,
@@ -94,14 +95,27 @@ enum {
     HORAPP_GLFW_LAYER_REGISTER = 0x1F,
     HORAPP_GLFW_LAYER_UNREGISTER = 0x20,
     HORAPP_GLFW_LAYER_FREE = 0x21,
-    HORAPP_GLFW_WORKER_FINISHED_WAIT = 0x22
+    HORAPP_GLFW_WORKER_FINISHED_WAIT = 0x22,
+    HORAPP_GLFW_QUICK_THREAD_CREATE = 0x23,
+    HORAPP_GLFW_QUICK_THREAD_START = 0x24,
+    HORAPP_GLFW_QUICK_THREAD_JOIN = 0x25,
+    HORAPP_GLFW_QUICK_FINISHED_WAIT = 0x26,
+    HORAPP_GLFW_QUICK_THREAD_FREE = 0x27
 };
 
-struct GLFW_OPENGL_APP {
+struct HORAPPLIB_GLFW_QUICK_APP {
     window::WINDOW* window;
     CRYWNLIB_GLFW_OPENGL_CONTEXT* context;
     PROCESS process;
     THREAD thread;
+    THREAD quick_thread;
+    HORAPPLIB_GLFW_QUICK_RUN quick_run;
+    POINTERW quick_context;
+    INT quick_code;
+    BOOL quick_exit_requested;
+    BOOL quick_created;
+    BOOL quick_started;
+    BOOL quick_finished;
     MONITOR monitor;
     LUMRDLIB_PIXEL clear_color;
     const LUMGLLIB_LAYER* startup_layers;
@@ -114,6 +128,7 @@ struct GLFW_OPENGL_APP {
     UINT height;
     BOOL stop;
     BOOL first_presented;
+    BOOL renderer_ready;
     BOOL worker_finished;
     CATALYST_RESULT worker_result;
     BOOL monitor_created;
@@ -122,6 +137,8 @@ struct GLFW_OPENGL_APP {
     BOOL thread_created;
     BOOL thread_started;
 };
+
+typedef HORAPPLIB_GLFW_QUICK_APP GLFW_OPENGL_APP;
 
 static void glfw_opengl_stop(GLFW_OPENGL_APP* app) {
     cattr_monitor_lock(&app->monitor);
@@ -200,10 +217,11 @@ static void glfw_opengl_step_frames(GLFW_OPENGL_APP* app, LUMGLLIB_RENDERER* ren
         cattr_monitor_lock(&app->monitor);
         step = cattr_monitor_wait(&app->monitor, CATALYST_NUINT_MAX, glfw_opengl_worker_has_frame, app);
         BOOL stop = app->stop;
+        LUMRDLIB_PIXEL color = app->clear_color;
         cattr_monitor_unlock(&app->monitor);
         if (!record_step(selected, &step, HORAPP_GLFW_WORKER_READY_WAIT) || stop) return;
 
-        step = lumgl_renderer_step(renderer, app->clear_color);
+        step = lumgl_renderer_step(renderer, color);
         if (!record_step(selected, &step, HORAPP_GLFW_FRAME)) return;
         if (step.status == STATUS_CODE_SUCCESS_NOOP) {
             /* Lumen owns frame cadence; wait for stop or briefly yield until the next check. */
@@ -213,6 +231,13 @@ static void glfw_opengl_step_frames(GLFW_OPENGL_APP* app, LUMGLLIB_RENDERER* ren
             if (step.status != STATUS_CODE_ERROR_TIMEOUT && !record_step(selected, &step, HORAPP_GLFW_WORKER_PACE_WAIT)) return;
         }
     }
+}
+
+static void glfw_opengl_renderer_ready(GLFW_OPENGL_APP* app) {
+    cattr_monitor_lock(&app->monitor);
+    app->renderer_ready = TRUE;
+    cattr_monitor_notify_all(&app->monitor);
+    cattr_monitor_unlock(&app->monitor);
 }
 
 static void glfw_opengl_render_frames(GLFW_OPENGL_APP* app, RESULT* selected) {
@@ -236,6 +261,7 @@ static void glfw_opengl_render_frames(GLFW_OPENGL_APP* app, RESULT* selected) {
     if (!record_step(selected, &step, HORAPP_GLFW_FRAME_RATE)) return;
 
     if (app->startup_count == 0) {
+        glfw_opengl_renderer_ready(app);
         glfw_opengl_step_frames(app, &renderer, selected);
         return;
     }
@@ -257,7 +283,10 @@ static void glfw_opengl_render_frames(GLFW_OPENGL_APP* app, RESULT* selected) {
         }
         if (step.status == STATUS_CODE_SUCCESS) ++registered;
     }
-    if (ready) glfw_opengl_step_frames(app, &renderer, selected);
+    if (ready) {
+        glfw_opengl_renderer_ready(app);
+        glfw_opengl_step_frames(app, &renderer, selected);
+    }
 
     while (registered != 0) {
         --registered;
@@ -324,6 +353,35 @@ static BOOL glfw_opengl_start(GLFW_OPENGL_APP* app, const HORAPPLIB_GLFW_OPENGL_
     return TRUE;
 }
 
+static void glfw_opengl_quick_request_exit_locked(GLFW_OPENGL_APP* app, INT exit_code) {
+    if (!app->quick_exit_requested) {
+        app->quick_exit_requested = TRUE;
+        app->quick_code = exit_code;
+    }
+    app->stop = TRUE;
+    cattr_monitor_notify_all(&app->monitor);
+}
+
+static void glfw_opengl_quick_worker(POINTERW context) {
+    GLFW_OPENGL_APP* app = (GLFW_OPENGL_APP*) context;
+    INT code = app->quick_run(app, app->quick_context);
+    cattr_monitor_lock(&app->monitor);
+    if (code != 0) glfw_opengl_quick_request_exit_locked(app, code);
+    app->quick_finished = TRUE;
+    cattr_monitor_notify_all(&app->monitor);
+    cattr_monitor_unlock(&app->monitor);
+}
+
+static BOOL glfw_opengl_start_quick_worker(GLFW_OPENGL_APP* app, RESULT* selected) {
+    CATALYST_RESULT step = cattr_thread_create(&app->quick_thread, &app->process, (POINTERX) glfw_opengl_quick_worker, app);
+    if (!record_step(selected, &step, HORAPP_GLFW_QUICK_THREAD_CREATE)) return FALSE;
+    app->quick_created = TRUE;
+    step = cattr_thread_start(&app->quick_thread);
+    if (!record_step(selected, &step, HORAPP_GLFW_QUICK_THREAD_START)) return FALSE;
+    app->quick_started = TRUE;
+    return TRUE;
+}
+
 static void glfw_opengl_run_owner(GLFW_OPENGL_APP* app, RESULT* selected) {
     BOOL shown = FALSE;
     DISPATCHER* dispatcher = crywn_window_get_dispatcher(app->window);
@@ -334,6 +392,7 @@ static void glfw_opengl_run_owner(GLFW_OPENGL_APP* app, RESULT* selected) {
         cattr_monitor_lock(&app->monitor);
         BOOL stop = app->stop || app->worker_finished ? TRUE : FALSE;
         BOOL presented = app->first_presented;
+        BOOL rendererReady = app->renderer_ready;
         cattr_monitor_unlock(&app->monitor);
         if (stop) return;
 
@@ -347,6 +406,8 @@ static void glfw_opengl_run_owner(GLFW_OPENGL_APP* app, RESULT* selected) {
             cattr_monitor_notify_all(&app->monitor);
         }
         cattr_monitor_unlock(&app->monitor);
+
+        if (rendererReady && app->quick_run != 0 && !app->quick_started && !glfw_opengl_start_quick_worker(app, selected)) return;
 
         if (presented && !shown) {
             step = crywn_window_show(app->window);
@@ -364,32 +425,49 @@ static BOOL glfw_opengl_worker_has_finished(POINTERW context) {
     return ((GLFW_OPENGL_APP*) context)->worker_finished;
 }
 
-static void glfw_opengl_wait_for_borrowed_callbacks(GLFW_OPENGL_APP* app, RESULT* selected) {
+static BOOL glfw_opengl_quick_has_finished(POINTERW context) {
+    return ((GLFW_OPENGL_APP*) context)->quick_finished;
+}
+
+static void glfw_opengl_wait_for_borrowed_callbacks(GLFW_OPENGL_APP* app, RESULT* selected, BOOL (*finished_predicate)(POINTERW), OPERATION_CODE operation) {
     /* If the native join fails, do not return while the worker still borrows caller storage. */
     for (;;) {
         cattr_monitor_lock(&app->monitor);
-        CATALYST_RESULT step = cattr_monitor_wait(&app->monitor, CATALYST_NUINT_MAX, glfw_opengl_worker_has_finished, app);
-        BOOL finished = app->worker_finished;
+        CATALYST_RESULT step = cattr_monitor_wait(&app->monitor, CATALYST_NUINT_MAX, finished_predicate, app);
+        BOOL finished = finished_predicate(app);
         cattr_monitor_unlock(&app->monitor);
-        record_step(selected, &step, HORAPP_GLFW_WORKER_FINISHED_WAIT);
+        record_step(selected, &step, operation);
         if (finished) return;
     }
 }
 
-static void glfw_opengl_release(GLFW_OPENGL_APP* app, RESULT* selected) {
+static void glfw_opengl_release(GLFW_OPENGL_APP* app, RESULT* selected, INT* exit_code) {
     CATALYST_RESULT step;
+    BOOL retained = FALSE;
+    if (app->thread_started) glfw_opengl_stop(app);
+    if (app->quick_started) {
+        step = cattr_thread_wait(&app->quick_thread);
+        record_step(selected, &step, HORAPP_GLFW_QUICK_THREAD_JOIN);
+        if (!status_code_is_success(step.status)) {
+            glfw_opengl_wait_for_borrowed_callbacks(app, selected, glfw_opengl_quick_has_finished, HORAPP_GLFW_QUICK_FINISHED_WAIT);
+            retained = TRUE;
+        }
+        *exit_code = app->quick_code;
+    }
+    if (app->quick_created && !retained) {
+        step = cattr_thread_free(&app->quick_thread);
+        if (!record_step(selected, &step, HORAPP_GLFW_QUICK_THREAD_FREE)) retained = TRUE;
+    }
     if (app->thread_started) {
-        glfw_opengl_stop(app);
         step = cattr_thread_wait(&app->thread);
         /* A join failure does not establish that native resources can be released. */
         record_step(selected, &step, HORAPP_GLFW_THREAD_JOIN);
         if (!status_code_is_success(step.status)) {
-            if (app->startup_count != 0) glfw_opengl_wait_for_borrowed_callbacks(app, selected);
+            if (app->startup_count != 0) glfw_opengl_wait_for_borrowed_callbacks(app, selected, glfw_opengl_worker_has_finished, HORAPP_GLFW_WORKER_FINISHED_WAIT);
             return;
         }
         record_step(selected, &app->worker_result, app->worker_result.operation);
     }
-    BOOL retained = FALSE;
     if (app->thread_created) {
         step = cattr_thread_free(&app->thread);
         if (!record_step(selected, &step, HORAPP_GLFW_THREAD_FREE)) retained = TRUE;
@@ -421,7 +499,7 @@ static void glfw_opengl_release(GLFW_OPENGL_APP* app, RESULT* selected) {
     }
 }
 
-static CATALYST_RESULT glfw_opengl_run(const HORAPPLIB_GLFW_OPENGL_OPTIONS* options, const LUMGLLIB_LAYER* layers, NUINT count, LUMGLLIB_LAYER_ERROR diagnostics, POINTERW diagnostic_context, CONTEXT_CODE context) {
+static CATALYST_RESULT glfw_opengl_run(const HORAPPLIB_GLFW_OPENGL_OPTIONS* options, const LUMGLLIB_LAYER* layers, NUINT count, LUMGLLIB_LAYER_ERROR diagnostics, POINTERW diagnostic_context, HORAPPLIB_GLFW_QUICK_RUN quick_run, POINTERW quick_context, INT* exit_code, CONTEXT_CODE context) {
     RESULT selected(STATUS_CODE_SUCCESS, context, 0, 0);
     if (count > CATALYST_NUINT_MAX / (NUINT) sizeof(LUMGLLIB_LAYER)) return RESULT(STATUS_CODE_ERROR_BUFFER_OVERFLOW, context, HORAPP_GLFW_LAYER_CAPACITY, 0);
 
@@ -432,6 +510,8 @@ static CATALYST_RESULT glfw_opengl_run(const HORAPPLIB_GLFW_OPENGL_OPTIONS* opti
     GLFW_OPENGL_APP* app = (GLFW_OPENGL_APP*) storage;
     GLFW_OPENGL_APP initialized = GLFW_OPENGL_APP();
     *app = initialized;
+    app->quick_run = quick_run;
+    app->quick_context = quick_context;
     app->startup_layers = layers;
     app->startup_count = count;
     app->layer_diagnostics = diagnostics;
@@ -444,16 +524,51 @@ static CATALYST_RESULT glfw_opengl_run(const HORAPPLIB_GLFW_OPENGL_OPTIONS* opti
     app->clear_color.alpha = options->alpha;
 
     if (glfw_opengl_start(app, options, &selected)) glfw_opengl_run_owner(app, &selected);
-    glfw_opengl_release(app, &selected);
+    glfw_opengl_release(app, &selected, exit_code);
     return selected;
 }
 
 CATALYST_RESULT horapp_glfw_opengl_run(const HORAPPLIB_GLFW_OPENGL_OPTIONS* options) {
-    return glfw_opengl_run(options, 0, 0, 0, 0, HORAPP_CONTEXT_GLFW_OPENGL_RUN);
+    return glfw_opengl_run(options, 0, 0, 0, 0, 0, 0, 0, HORAPP_CONTEXT_GLFW_OPENGL_RUN);
 }
 
 CATALYST_RESULT horapp_glfw_opengl_run_with_layers(const HORAPPLIB_GLFW_OPENGL_OPTIONS* options, const LUMGLLIB_LAYER* layers, CATALYST_NUINT count, LUMGLLIB_LAYER_ERROR diagnostics, void* diagnostic_context) {
-    return glfw_opengl_run(options, layers, count, diagnostics, diagnostic_context, HORAPP_CONTEXT_GLFW_OPENGL_RUN_WITH_LAYERS);
+    return glfw_opengl_run(options, layers, count, diagnostics, diagnostic_context, 0, 0, 0, HORAPP_CONTEXT_GLFW_OPENGL_RUN_WITH_LAYERS);
+}
+
+CATALYST_RESULT horapp_glfw_opengl_quick_run(const HORAPPLIB_GLFW_OPENGL_OPTIONS* options, HORAPPLIB_GLFW_QUICK_RUN run, void* context, CATALYST_INT* exit_code) {
+    *exit_code = 0;
+    return glfw_opengl_run(options, 0, 0, 0, 0, run, context, exit_code, HORAPP_CONTEXT_GLFW_OPENGL_QUICK_RUN);
+}
+
+const struct CRYWNLIB_WINDOW* horapp_glfw_quick_get_window(const HORAPPLIB_GLFW_QUICK_APP* app) {
+    return app->window;
+}
+
+void horapp_glfw_quick_get_framebuffer_size(HORAPPLIB_GLFW_QUICK_APP* app, CATALYST_UINT* width, CATALYST_UINT* height) {
+    cattr_monitor_lock(&app->monitor);
+    *width = app->width;
+    *height = app->height;
+    cattr_monitor_unlock(&app->monitor);
+}
+
+void horapp_glfw_quick_set_clear_color(HORAPPLIB_GLFW_QUICK_APP* app, LUMRDLIB_PIXEL color) {
+    cattr_monitor_lock(&app->monitor);
+    app->clear_color = color;
+    cattr_monitor_unlock(&app->monitor);
+}
+
+CATALYST_BOOL horapp_glfw_quick_is_closing(HORAPPLIB_GLFW_QUICK_APP* app) {
+    cattr_monitor_lock(&app->monitor);
+    BOOL closing = app->stop || app->worker_finished ? TRUE : FALSE;
+    cattr_monitor_unlock(&app->monitor);
+    return closing;
+}
+
+void horapp_glfw_quick_request_exit(HORAPPLIB_GLFW_QUICK_APP* app, CATALYST_INT exit_code) {
+    cattr_monitor_lock(&app->monitor);
+    glfw_opengl_quick_request_exit_locked(app, exit_code);
+    cattr_monitor_unlock(&app->monitor);
 }
 
 #endif

@@ -17,12 +17,20 @@ Callbacks execute synchronously on the calling thread; callbacks coordinate back
 - [HORAPPLIB_STEP](#horapplib_step)
 - [HORAPPLIB_LIFECYCLE](#horapplib_lifecycle)
 - [HORAPPLIB_GLFW_OPENGL_OPTIONS](#horapplib_glfw_opengl_options)
+- [HORAPPLIB_GLFW_QUICK_APP](#horapplib_glfw_quick_app)
+- [HORAPPLIB_GLFW_QUICK_RUN](#horapplib_glfw_quick_run)
 
 ## Functions
 
 - [horapp_run](#horapp_run)
 - [horapp_glfw_opengl_run](#horapp_glfw_opengl_run)
 - [horapp_glfw_opengl_run_with_layers](#horapp_glfw_opengl_run_with_layers)
+- [horapp_glfw_opengl_quick_run](#horapp_glfw_opengl_quick_run)
+- [horapp_glfw_quick_get_window](#horapp_glfw_quick_get_window)
+- [horapp_glfw_quick_get_framebuffer_size](#horapp_glfw_quick_get_framebuffer_size)
+- [horapp_glfw_quick_set_clear_color](#horapp_glfw_quick_set_clear_color)
+- [horapp_glfw_quick_is_closing](#horapp_glfw_quick_is_closing)
+- [horapp_glfw_quick_request_exit](#horapp_glfw_quick_request_exit)
 
 ## Type Details
 
@@ -92,6 +100,22 @@ typedef struct HORAPPLIB_GLFW_OPENGL_OPTIONS {
 `target_fps`: Maximum requested frames per second; zero disables the software frame-rate cap independently of VSync.
 
 **C++ equivalent:** `GLFW_OPENGL_OPTIONS`
+
+### HORAPPLIB_GLFW_QUICK_APP
+
+Opaque borrowed application handle. The callback alone may access this handle until it returns; it must not retain the handle or hand its ownership to other threads.
+
+**C++ equivalent:** `GLFW_QUICK_APP`
+
+### HORAPPLIB_GLFW_QUICK_RUN
+
+The QuickWindow body. Runs at most once on a dedicated caller worker after the surface and renderer are ready, independently of the first frame and window visibility. Zero leaves the app running until close; a nonzero return requests orderly exit with that code if no explicit code has already been selected. The callback must return normally and should cooperate with close requests.
+
+```c
+typedef CATALYST_INT (*HORAPPLIB_GLFW_QUICK_RUN)(HORAPPLIB_GLFW_QUICK_APP* app, void* context);
+```
+
+**C++ equivalent:** `GLFW_QUICK_RUN`
 
 ## Function Details
 
@@ -243,3 +267,125 @@ Use Lumen's layer callback contracts for drawing and diagnostics. The callbacks 
 `SS` and `DD` carry the same meaning as in [horapp_glfw_opengl_run](#horapp_glfw_opengl_run).
 
 **C++ equivalent:** `glfw_opengl_run_with_layers`
+
+### horapp_glfw_opengl_quick_run
+
+Runs QuickWindow with an optional caller body. The window owner continues processing native events and shows the window after its first successful presentation. The renderer stays on the render worker, and no Horizon lock is held while the caller body executes. Horizon waits for the caller body and renderer before releasing borrowed resources.
+
+```c
+CATALYST_RESULT horapp_glfw_opengl_quick_run(const HORAPPLIB_GLFW_OPENGL_OPTIONS* options, HORAPPLIB_GLFW_QUICK_RUN run, void* context, CATALYST_INT* exit_code);
+```
+
+**Parameters:**\
+`options`: Same as [horapp_glfw_opengl_run](#horapp_glfw_opengl_run).\
+`run`: Optional callback. A null callback gives the ordinary wait-for-close behavior. Startup or early closure may prevent the callback from running.\
+`context`: Passed unchanged to the callback; may be null if the callback permits it. The caller must keep any referenced storage valid through this call.\
+`exit_code`: Non-null output. Initialized to zero before setup, and replaced by the selected application exit code, if any. The output remains defined even when infrastructure reports a warning or failure.
+
+An application exit code is independent of the infrastructure Result. For example, a callback may return a nonzero code even when Horizon sets up and tears down the application successfully.
+
+**Context:** `0x04`
+
+| Result | Status | Operation | Detail |
+| --- | --- | --- | --- |
+| `0x00040000` | Success | Completed the GLFW/OpenGL app | — |
+| `0xSS0401DD` | Selected dependency status | Allocate application state | Dependency detail |
+| `0xSS0402DD` | Selected dependency status | Create the monitor | Dependency detail |
+| `0xSS0403DD` | Selected dependency status | Initialize the logical window | Dependency detail |
+| `0xSS0404DD` | Selected dependency status | Create the hidden GLFW/OpenGL window | Dependency detail |
+| `0xSS0405DD` | Selected dependency status | Subscribe to close requests | Dependency detail |
+| `0xSS0406DD` | Selected dependency status | Acquire the render context loan | Dependency detail |
+| `0xSS0407DD` | Selected dependency status | Capture the process | Dependency detail |
+| `0xSS0408DD` | Selected dependency status | Create the render worker | Dependency detail |
+| `0xSS0409DD` | Selected dependency status | Start the render worker | Dependency detail |
+| `0xSS040ADD` | Selected dependency status | Pump native events and owner work | Dependency detail |
+| `0xSS040BDD` | Selected dependency status | Read the framebuffer dimensions | Dependency detail |
+| `0xSS040CDD` | Selected dependency status | Show the window after first presentation | Dependency detail |
+| `0xSS040DDD` | Selected dependency status | Wait on the owner dispatcher | Dependency detail |
+| `0xSS040EDD` | Selected dependency status | Bind the worker context | Dependency detail |
+| `0xSS040FDD` | Selected dependency status | Apply the VSync request | Dependency detail |
+| `0xSS0410DD` | Selected dependency status | Configure the frame cap | Dependency detail |
+| `0xSS0411DD` | Selected dependency status | Render and present a frame | Dependency detail |
+| `0xSS0412DD` | Selected dependency status | Wait for drawable bounds or stop | Dependency detail |
+| `0xSS0413DD` | Selected dependency status | Wait for the next frame or stop | Dependency detail |
+| `0xSS0414DD` | Selected dependency status | Detach the worker context | Dependency detail |
+| `0xSS0415DD` | Selected dependency status | Join the render worker | Dependency detail |
+| `0xSS0416DD` | Selected dependency status | Free the render thread record | Dependency detail |
+| `0xSS0417DD` | Selected dependency status | Free the captured process record | Dependency detail |
+| `0xSS0418DD` | Selected dependency status | Release the context loan | Dependency detail |
+| `0xSS0419DD` | Selected dependency status | Remove the close subscription | Dependency detail |
+| `0xSS041ADD` | Selected dependency status | Release the window | Dependency detail |
+| `0xSS041BDD` | Selected dependency status | Release the monitor | Dependency detail |
+| `0xSS041CDD` | Selected dependency status | Release the application state | Dependency detail |
+| `0xSS0423DD` | Selected dependency status | Create the caller worker | Dependency detail |
+| `0xSS0424DD` | Selected dependency status | Start the caller worker | Dependency detail |
+| `0xSS0425DD` | Selected dependency status | Join the caller worker | Dependency detail |
+| `0xSS0426DD` | Selected dependency status | Wait for the caller callback after a failed join | Dependency detail |
+| `0xSS0427DD` | Selected dependency status | Free the caller worker record | Dependency detail |
+
+`SS` and `DD` carry the same meaning as in [horapp_glfw_opengl_run](#horapp_glfw_opengl_run).
+
+**C++ equivalent:** `glfw_opengl_quick_run`
+
+### horapp_glfw_quick_get_window
+
+Returns a Crystal window reference valid during the caller body. Use it only for identity or passive calls explicitly documented to be thread-safe. Do not dispatch window operations, wait for native closure, destroy the window, or take ownership. Horizon owns the native window until the callback ends.
+
+```c
+const struct CRYWNLIB_WINDOW* horapp_glfw_quick_get_window(const HORAPPLIB_GLFW_QUICK_APP* app);
+```
+
+**Parameters:**\
+`app`: Non-null borrowed QuickWindow handle.
+
+**Returns:** Non-null borrowed window. It may be hidden or stopping.
+
+### horapp_glfw_quick_get_framebuffer_size
+
+Copies the latest framebuffer width and height observed by the owner thread. A non-drawable framebuffer may have a zero dimension.
+
+```c
+void horapp_glfw_quick_get_framebuffer_size(HORAPPLIB_GLFW_QUICK_APP* app, CATALYST_UINT* width, CATALYST_UINT* height);
+```
+
+**Parameters:**\
+`app`: Non-null borrowed QuickWindow handle.\
+`width`: Non-null writable width output in framebuffer pixels.\
+`height`: Non-null writable height output in framebuffer pixels, distinct from `width`.
+
+### horapp_glfw_quick_set_clear_color
+
+Updates the renderer's clear color without borrowing or switching the raw OpenGL context. A frame already underway can still use the prior color.
+
+```c
+void horapp_glfw_quick_set_clear_color(HORAPPLIB_GLFW_QUICK_APP* app, LUMRDLIB_PIXEL color);
+```
+
+**Parameters:**\
+`app`: Non-null borrowed QuickWindow handle.\
+`color`: New clear color in Lumen RGBA byte channels.
+
+### horapp_glfw_quick_is_closing
+
+Reports whether the application is stopping. Use it to cooperate with user close requests, explicitly requested exit, or a failed renderer.
+
+```c
+CATALYST_BOOL horapp_glfw_quick_is_closing(HORAPPLIB_GLFW_QUICK_APP* app);
+```
+
+**Parameters:**\
+`app`: Non-null borrowed QuickWindow handle.
+
+**Returns:** `CATALYST_TRUE` if the application is stopping; otherwise `CATALYST_FALSE`.
+
+### horapp_glfw_quick_request_exit
+
+Requests orderly exit, including for a zero code. The first explicit request or nonzero callback return sets the application exit code. The callback still needs to return before resource teardown can finish.
+
+```c
+void horapp_glfw_quick_request_exit(HORAPPLIB_GLFW_QUICK_APP* app, CATALYST_INT exit_code);
+```
+
+**Parameters:**\
+`app`: Non-null borrowed QuickWindow handle.\
+`exit_code`: Application code to preserve if no code has been selected.

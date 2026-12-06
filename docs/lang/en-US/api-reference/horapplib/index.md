@@ -159,13 +159,13 @@ CATALYST_RESULT horapp_glfw_opengl_run(const HORAPPLIB_GLFW_OPENGL_OPTIONS* opti
 ```
 
 **Parameters:**\
-`options`: Non-null pointer to options. The options and title storage must remain valid throughout the call. Call on the Linux x64 GLFW owner thread with a real display and do not call from a Crystal event callback.
+`options`: Non-null pointer to options. The options and title storage must remain valid throughout the call. Call on the GLFW owner thread with a real display, never from a Crystal event callback. On macOS call on the OS main thread.
 
 The worker waits while the framebuffer has no drawable size. The Lumen frame deadline guides short render waits without blocking owner-thread event delivery. VSync warnings do not stop rendering. A close request stops the worker without immediately destroying its native context; normally the worker detaches, the owner joins it, and the context loan, close subscription, window, and synchronization state are released.
 
 If setup or rendering reports a failure, remaining forward work stops and Horizon releases resources when it can establish safe ownership. If a join or release fails, dependent state is retained rather than risking use after release. The returned diagnostic is the most severe observed; ties favor the owner result already recorded before the worker or later cleanup result is collected.
 
-To build the entry, enable `CATALYST_HORIZON_BUILD_GLFW_OPENGL` and add the GLFW-enabled Crystal and OpenGL-enabled Lumen projects before Horizon. The resulting CMake target defines `HORAPPLIB_GLFW_OPENGL` for consumers. This entry is available only for Linux x64 with OpenGL-capable GLFW.
+To build the entry, enable `CATALYST_HORIZON_BUILD_GLFW_OPENGL` and add the GLFW-enabled Crystal and OpenGL-enabled Lumen projects before Horizon. The resulting CMake target defines `HORAPPLIB_GLFW_OPENGL` for consumers. This entry supports Linux x64 and macOS arm64 with OpenGL-capable GLFW. The macOS lifecycle requires exclusive ownership of GLFW window and context activity for the duration of the call.
 
 **Context:** `0x02`
 
@@ -200,6 +200,8 @@ To build the entry, enable `CATALYST_HORIZON_BUILD_GLFW_OPENGL` and add the GLFW
 | `0xSS021ADD` | Selected dependency status | Release the window | Dependency detail |
 | `0xSS021BDD` | Selected dependency status | Release the monitor | Dependency detail |
 | `0xSS021CDD` | Selected dependency status | Release the application state | Dependency detail |
+| `0xSS0228DD` | Selected dependency status | Create the serialized native drawable gate on macOS | Dependency detail |
+| `0xSS0229DD` | Selected dependency status | Release the serialized native drawable gate on macOS | Dependency detail |
 
 `SS` is the reported warning, error, or fatal status byte and `DD` is its detail byte.
 
@@ -222,7 +224,7 @@ CATALYST_RESULT horapp_glfw_opengl_run_with_layers(const HORAPPLIB_GLFW_OPENGL_O
 `diagnostics`: Optional Lumen callback for layer reports, invoked synchronously on the render worker. A layer descriptor received by the callback is valid only during that callback.\
 `diagnostic_context`: Passed unchanged to `diagnostics`; may be null if permitted by that callback.
 
-Use Lumen's layer callback contracts for drawing and diagnostics. The callbacks may not recursively operate this application or switch the renderer's OpenGL context. Treat the startup list as immutable. There are no callbacks after this call returns. Individual errors remain available to `diagnostics`; the app returns a warning for partial frames unless a later operation reports a more severe result.
+Use Lumen's layer callback contracts for drawing and diagnostics. The callbacks may not recursively operate this application or switch the renderer's OpenGL context. On macOS a frame owns the serialized native drawable; layer and diagnostic callbacks must not synchronously wait for an owner-thread operation or call GLFW. Treat the startup list as immutable. There are no callbacks after this call returns. Individual errors remain available to `diagnostics`; the app returns a warning for partial frames unless a later operation reports a more severe result.
 
 **Context:** `0x03`
 
@@ -263,6 +265,8 @@ Use Lumen's layer callback contracts for drawing and diagnostics. The callbacks 
 | `0xC1032000` | Fatal invariant violation | Remove a registered layer | — |
 | `0xSS0321DD` | Selected dependency status | Release registry storage | Dependency detail |
 | `0xSS0322DD` | Selected dependency status | Wait until callbacks stop after a failed join | Dependency detail |
+| `0xSS0328DD` | Selected dependency status | Create the serialized native drawable gate on macOS | Dependency detail |
+| `0xSS0329DD` | Selected dependency status | Release the serialized native drawable gate on macOS | Dependency detail |
 
 `SS` and `DD` carry the same meaning as in [horapp_glfw_opengl_run](#horapp_glfw_opengl_run).
 
@@ -270,7 +274,7 @@ Use Lumen's layer callback contracts for drawing and diagnostics. The callbacks 
 
 ### horapp_glfw_opengl_quick_run
 
-Runs QuickWindow with an optional caller body. The window owner continues processing native events and shows the window after its first successful presentation. The renderer stays on the render worker, and no Horizon lock is held while the caller body executes. Horizon waits for the caller body and renderer before releasing borrowed resources.
+Runs QuickWindow with an optional caller body. The window owner continues processing native events and shows the window after its first successful presentation. The renderer stays on the render worker, and no Horizon lock is held while the caller body executes. Horizon waits for the caller body and renderer before releasing borrowed resources. On macOS the caller body runs outside the native drawable gate.
 
 ```c
 CATALYST_RESULT horapp_glfw_opengl_quick_run(const HORAPPLIB_GLFW_OPENGL_OPTIONS* options, HORAPPLIB_GLFW_QUICK_RUN run, void* context, CATALYST_INT* exit_code);
@@ -322,6 +326,8 @@ An application exit code is independent of the infrastructure Result. For exampl
 | `0xSS0425DD` | Selected dependency status | Join the caller worker | Dependency detail |
 | `0xSS0426DD` | Selected dependency status | Wait for the caller callback after a failed join | Dependency detail |
 | `0xSS0427DD` | Selected dependency status | Free the caller worker record | Dependency detail |
+| `0xSS0428DD` | Selected dependency status | Create the serialized native drawable gate on macOS | Dependency detail |
+| `0xSS0429DD` | Selected dependency status | Release the serialized native drawable gate on macOS | Dependency detail |
 
 `SS` and `DD` carry the same meaning as in [horapp_glfw_opengl_run](#horapp_glfw_opengl_run).
 

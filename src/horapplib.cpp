@@ -100,7 +100,9 @@ enum {
     HORAPP_GLFW_QUICK_THREAD_START = 0x24,
     HORAPP_GLFW_QUICK_THREAD_JOIN = 0x25,
     HORAPP_GLFW_QUICK_FINISHED_WAIT = 0x26,
-    HORAPP_GLFW_QUICK_THREAD_FREE = 0x27
+    HORAPP_GLFW_QUICK_THREAD_FREE = 0x27,
+    HORAPP_GLFW_NATIVE_GATE_CREATE = 0x28,
+    HORAPP_GLFW_NATIVE_GATE_FREE = 0x29
 };
 
 struct HORAPPLIB_GLFW_QUICK_APP {
@@ -117,6 +119,10 @@ struct HORAPPLIB_GLFW_QUICK_APP {
     BOOL quick_started;
     BOOL quick_finished;
     MONITOR monitor;
+#if defined(HORAPPLIB_SERIALIZE_GLFW_CONTEXT)
+    MONITOR native_gate;
+    BOOL native_gate_created;
+#endif
     LUMRDLIB_PIXEL clear_color;
     const LUMGLLIB_LAYER* startup_layers;
     NUINT startup_count;
@@ -139,6 +145,23 @@ struct HORAPPLIB_GLFW_QUICK_APP {
 };
 
 typedef HORAPPLIB_GLFW_QUICK_APP GLFW_OPENGL_APP;
+
+/* A backend whose owner pump updates the worker's drawable needs shared native access. */
+static void glfw_opengl_native_lock(GLFW_OPENGL_APP* app) {
+#if defined(HORAPPLIB_SERIALIZE_GLFW_CONTEXT)
+    cattr_monitor_lock(&app->native_gate);
+#else
+    (void) app;
+#endif
+}
+
+static void glfw_opengl_native_unlock(GLFW_OPENGL_APP* app) {
+#if defined(HORAPPLIB_SERIALIZE_GLFW_CONTEXT)
+    cattr_monitor_unlock(&app->native_gate);
+#else
+    (void) app;
+#endif
+}
 
 static void glfw_opengl_stop(GLFW_OPENGL_APP* app) {
     cattr_monitor_lock(&app->monitor);
@@ -221,7 +244,9 @@ static void glfw_opengl_step_frames(GLFW_OPENGL_APP* app, LUMGLLIB_RENDERER* ren
         cattr_monitor_unlock(&app->monitor);
         if (!record_step(selected, &step, HORAPP_GLFW_WORKER_READY_WAIT) || stop) return;
 
+        glfw_opengl_native_lock(app);
         step = lumgl_renderer_step(renderer, color);
+        glfw_opengl_native_unlock(app);
         if (!record_step(selected, &step, HORAPP_GLFW_FRAME)) return;
         if (step.status == STATUS_CODE_SUCCESS_NOOP) {
             /* Lumen owns frame cadence; wait for stop or briefly yield until the next check. */
@@ -255,7 +280,9 @@ static void glfw_opengl_render_frames(GLFW_OPENGL_APP* app, RESULT* selected) {
 
     LUMGLLIB_RENDERER renderer;
     lumgl_renderer_init(&renderer, &surface, &callbacks);
+    glfw_opengl_native_lock(app);
     CATALYST_RESULT step = lumgl_renderer_set_vsync(&renderer, app->vsync);
+    glfw_opengl_native_unlock(app);
     if (!record_step(selected, &step, HORAPP_GLFW_VSYNC)) return;
     step = lumgl_renderer_set_target_fps(&renderer, app->target_fps);
     if (!record_step(selected, &step, HORAPP_GLFW_FRAME_RATE)) return;
@@ -304,10 +331,14 @@ static void glfw_opengl_render_frames(GLFW_OPENGL_APP* app, RESULT* selected) {
 static void glfw_opengl_worker(POINTERW context) {
     GLFW_OPENGL_APP* app = (GLFW_OPENGL_APP*) context;
     RESULT selected(STATUS_CODE_SUCCESS, HORAPP_CONTEXT_GLFW_OPENGL_RUN, 0, 0);
+    glfw_opengl_native_lock(app);
     CATALYST_RESULT step = crywn_glfw_opengl_context_bind(app->context);
+    glfw_opengl_native_unlock(app);
     if (record_step(&selected, &step, HORAPP_GLFW_CONTEXT_BIND)) {
         glfw_opengl_render_frames(app, &selected);
+        glfw_opengl_native_lock(app);
         step = crywn_glfw_opengl_context_detach(app->context);
+        glfw_opengl_native_unlock(app);
         record_step(&selected, &step, HORAPP_GLFW_CONTEXT_DETACH);
     }
 
@@ -322,6 +353,12 @@ static BOOL glfw_opengl_start(GLFW_OPENGL_APP* app, const HORAPPLIB_GLFW_OPENGL_
     CATALYST_RESULT step = cattr_monitor_create(&app->monitor);
     if (!record_step(selected, &step, HORAPP_GLFW_MONITOR_CREATE)) return FALSE;
     app->monitor_created = TRUE;
+
+#if defined(HORAPPLIB_SERIALIZE_GLFW_CONTEXT)
+    step = cattr_monitor_create(&app->native_gate);
+    if (!record_step(selected, &step, HORAPP_GLFW_NATIVE_GATE_CREATE)) return FALSE;
+    app->native_gate_created = TRUE;
+#endif
 
     CRYWNLIB_WINDOW_OPTIONS options;
     crywn_window_options_init(&options);
@@ -386,7 +423,9 @@ static void glfw_opengl_run_owner(GLFW_OPENGL_APP* app, RESULT* selected) {
     BOOL shown = FALSE;
     DISPATCHER* dispatcher = crywn_window_get_dispatcher(app->window);
     for (;;) {
+        glfw_opengl_native_lock(app);
         CATALYST_RESULT step = crywn_glfw_opengl_pump(app->window);
+        glfw_opengl_native_unlock(app);
         if (!record_step(selected, &step, HORAPP_GLFW_WINDOW_PUMP) || crywn_window_is_closed(app->window)) return;
 
         cattr_monitor_lock(&app->monitor);
@@ -397,7 +436,9 @@ static void glfw_opengl_run_owner(GLFW_OPENGL_APP* app, RESULT* selected) {
         if (stop) return;
 
         UINT width, height;
+        glfw_opengl_native_lock(app);
         step = crywn_glfw_opengl_get_framebuffer_size(app->window, &width, &height);
+        glfw_opengl_native_unlock(app);
         if (!record_step(selected, &step, HORAPP_GLFW_FRAMEBUFFER)) return;
         cattr_monitor_lock(&app->monitor);
         if (app->width != width || app->height != height) {
@@ -410,7 +451,9 @@ static void glfw_opengl_run_owner(GLFW_OPENGL_APP* app, RESULT* selected) {
         if (rendererReady && app->quick_run != 0 && !app->quick_started && !glfw_opengl_start_quick_worker(app, selected)) return;
 
         if (presented && !shown) {
+            glfw_opengl_native_lock(app);
             step = crywn_window_show(app->window);
+            glfw_opengl_native_unlock(app);
             if (!record_step(selected, &step, HORAPP_GLFW_WINDOW_SHOW)) return;
             shown = TRUE;
         }
@@ -489,6 +532,12 @@ static void glfw_opengl_release(GLFW_OPENGL_APP* app, RESULT* selected, INT* exi
         /* On an unsafe release, a partially freed window can still own the callback context. */
         if (!record_step(selected, &step, HORAPP_GLFW_WINDOW_FREE)) return;
     }
+#if defined(HORAPPLIB_SERIALIZE_GLFW_CONTEXT)
+    if (app->native_gate_created) {
+        step = cattr_monitor_free(&app->native_gate);
+        if (!record_step(selected, &step, HORAPP_GLFW_NATIVE_GATE_FREE)) retained = TRUE;
+    }
+#endif
     if (app->monitor_created) {
         step = cattr_monitor_free(&app->monitor);
         if (!record_step(selected, &step, HORAPP_GLFW_MONITOR_FREE)) retained = TRUE;

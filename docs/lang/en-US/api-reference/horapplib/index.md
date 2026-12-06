@@ -19,6 +19,7 @@ Callbacks execute synchronously on the calling thread; callbacks coordinate back
 - [HORAPPLIB_GLFW_OPENGL_OPTIONS](#horapplib_glfw_opengl_options)
 - [HORAPPLIB_GLFW_QUICK_APP](#horapplib_glfw_quick_app)
 - [HORAPPLIB_GLFW_QUICK_RUN](#horapplib_glfw_quick_run)
+- [HORAPPLIB_GLFW_QUICK_FIRST_FRAME](#horapplib_glfw_quick_first_frame)
 
 ## Functions
 
@@ -26,6 +27,7 @@ Callbacks execute synchronously on the calling thread; callbacks coordinate back
 - [horapp_glfw_opengl_run](#horapp_glfw_opengl_run)
 - [horapp_glfw_opengl_run_with_layers](#horapp_glfw_opengl_run_with_layers)
 - [horapp_glfw_opengl_quick_run](#horapp_glfw_opengl_quick_run)
+- [horapp_glfw_opengl_quick_run_with_first_frame](#horapp_glfw_opengl_quick_run_with_first_frame)
 - [horapp_glfw_quick_get_window](#horapp_glfw_quick_get_window)
 - [horapp_glfw_quick_get_framebuffer_size](#horapp_glfw_quick_get_framebuffer_size)
 - [horapp_glfw_quick_set_clear_color](#horapp_glfw_quick_set_clear_color)
@@ -103,7 +105,7 @@ typedef struct HORAPPLIB_GLFW_OPENGL_OPTIONS {
 
 ### HORAPPLIB_GLFW_QUICK_APP
 
-Opaque borrowed application handle. The callback alone may access this handle until it returns; it must not retain the handle or hand its ownership to other threads.
+Opaque borrowed application handle. Each QuickWindow callback may access this handle until it returns. Neither callback may retain the handle or give another thread access to it.
 
 **C++ equivalent:** `GLFW_QUICK_APP`
 
@@ -116,6 +118,16 @@ typedef CATALYST_INT (*HORAPPLIB_GLFW_QUICK_RUN)(HORAPPLIB_GLFW_QUICK_APP* app, 
 ```
 
 **C++ equivalent:** `GLFW_QUICK_RUN`
+
+### HORAPPLIB_GLFW_QUICK_FIRST_FRAME
+
+Runs on the render worker once after the first successful presentation and a successful show on the owner thread. Horizon waits for that show before rendering another frame when this callback is configured. No Horizon monitor or macOS drawable gate is held during the callback. Use the QuickWindow accessors, not raw window or OpenGL operations, and return normally so rendering and teardown can continue.
+
+```c
+typedef void (*HORAPPLIB_GLFW_QUICK_FIRST_FRAME)(HORAPPLIB_GLFW_QUICK_APP* app, void* context);
+```
+
+**C++ equivalent:** `GLFW_QUICK_FIRST_FRAME`
 
 ## Function Details
 
@@ -333,9 +345,28 @@ An application exit code is independent of the infrastructure Result. For exampl
 
 **C++ equivalent:** `glfw_opengl_quick_run`
 
+### horapp_glfw_opengl_quick_run_with_first_frame
+
+Runs [QuickWindow](#horapp_glfw_opengl_quick_run) with an optional one-shot first-frame callback. A failed presentation, a failed show, or closure before the window is shown does not invoke the callback. Later redraws and resizes do not invoke it again. The application body and first-frame callback can run concurrently and have no fixed ordering relative to each other. The caller synchronizes access to any mutable state shared by the callbacks.
+
+```c
+CATALYST_RESULT horapp_glfw_opengl_quick_run_with_first_frame(const HORAPPLIB_GLFW_OPENGL_OPTIONS* options, HORAPPLIB_GLFW_QUICK_RUN run, HORAPPLIB_GLFW_QUICK_FIRST_FRAME first_frame, void* context, CATALYST_INT* exit_code);
+```
+
+**Parameters:**
+- **options:** As for [horapp_glfw_opengl_quick_run](#horapp_glfw_opengl_quick_run).
+- **run:** Optional application body.
+- **first_frame:** Optional render-worker callback.
+- **context:** Shared caller context passed unchanged to both callbacks; keep referenced storage valid through this call.
+- **exit_code:** Non-null output for the application code, initialized to zero; either callback may request an exit.
+
+**Context:** `0x04`  
+**Results:** As for [horapp_glfw_opengl_quick_run](#horapp_glfw_opengl_quick_run).  
+**C++ equivalent:** `glfw_opengl_quick_run_with_first_frame`
+
 ### horapp_glfw_quick_get_window
 
-Returns a Crystal window reference valid during the caller body. Use it only for identity or passive calls explicitly documented to be thread-safe. Do not dispatch window operations, wait for native closure, destroy the window, or take ownership. Horizon owns the native window until the callback ends.
+Returns a Crystal window reference valid during a QuickWindow callback. Use it only for identity or passive calls explicitly documented to be thread-safe. Do not dispatch window operations, wait for native closure, destroy the window, or take ownership. Horizon owns the native window until the callback ends.
 
 ```c
 const struct CRYWNLIB_WINDOW* horapp_glfw_quick_get_window(const HORAPPLIB_GLFW_QUICK_APP* app);
@@ -386,7 +417,7 @@ CATALYST_BOOL horapp_glfw_quick_is_closing(HORAPPLIB_GLFW_QUICK_APP* app);
 
 ### horapp_glfw_quick_request_exit
 
-Requests orderly exit, including for a zero code. The first explicit request or nonzero callback return sets the application exit code. The callback still needs to return before resource teardown can finish.
+Requests orderly exit, including for a zero code. The first explicit request or nonzero application-body return sets the application exit code. The callback still needs to return before resource teardown can finish.
 
 ```c
 void horapp_glfw_quick_request_exit(HORAPPLIB_GLFW_QUICK_APP* app, CATALYST_INT exit_code);

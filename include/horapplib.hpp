@@ -23,9 +23,14 @@ namespace catalyst {
     }
     typedef ::HORAPPLIB_GLFW_QUICK_APP GLFW_QUICK_APP;
     typedef ::HORAPPLIB_GLFW_QUICK_RUN GLFW_QUICK_RUN;
+    typedef ::HORAPPLIB_GLFW_QUICK_FIRST_FRAME GLFW_QUICK_FIRST_FRAME;
 
     inline RESULT glfw_opengl_quick_run(const GLFW_OPENGL_OPTIONS* options, GLFW_QUICK_RUN run, void* context, INT* exit_code) {
         return ::horapp_glfw_opengl_quick_run(options, run, context, exit_code);
+    }
+
+    inline RESULT glfw_opengl_quick_run_with_first_frame(const GLFW_OPENGL_OPTIONS* options, GLFW_QUICK_RUN run, GLFW_QUICK_FIRST_FRAME first_frame, void* context, INT* exit_code) {
+        return ::horapp_glfw_opengl_quick_run_with_first_frame(options, run, first_frame, context, exit_code);
     }
 
     inline const ::CRYWNLIB_WINDOW* glfw_quick_get_window(const GLFW_QUICK_APP* app) {

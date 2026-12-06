@@ -68,7 +68,13 @@ typedef CATALYST_INT (*HORAPPLIB_GLFW_QUICK_RUN)(HORAPPLIB_GLFW_QUICK_APP* app, 
 /** Runs a QuickWindow application with an optional caller-worker body and an application exit code. */
 HORAPPLIB_API CATALYST_RESULT horapp_glfw_opengl_quick_run(const HORAPPLIB_GLFW_OPENGL_OPTIONS* options, HORAPPLIB_GLFW_QUICK_RUN run, void* context, CATALYST_INT* exit_code);
 
-/** Borrows the Crystal window for passive inspection during the application body. */
+/** Runs once on the render worker after the first frame is presented and the window is shown. */
+typedef void (*HORAPPLIB_GLFW_QUICK_FIRST_FRAME)(HORAPPLIB_GLFW_QUICK_APP* app, void* context);
+
+/** Runs QuickWindow with an optional one-shot first-frame callback. */
+HORAPPLIB_API CATALYST_RESULT horapp_glfw_opengl_quick_run_with_first_frame(const HORAPPLIB_GLFW_OPENGL_OPTIONS* options, HORAPPLIB_GLFW_QUICK_RUN run, HORAPPLIB_GLFW_QUICK_FIRST_FRAME first_frame, void* context, CATALYST_INT* exit_code);
+
+/** Borrows the Crystal window for passive inspection during a QuickWindow callback. */
 HORAPPLIB_API const struct CRYWNLIB_WINDOW* horapp_glfw_quick_get_window(const HORAPPLIB_GLFW_QUICK_APP* app);
 
 /** Copies the latest owner-observed framebuffer dimensions. */

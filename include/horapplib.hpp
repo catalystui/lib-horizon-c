@@ -18,6 +18,9 @@ namespace catalyst {
     inline RESULT glfw_opengl_run(const GLFW_OPENGL_OPTIONS* options) {
         return ::horapp_glfw_opengl_run(options);
     }
+    inline RESULT glfw_opengl_run_with_layers(const GLFW_OPENGL_OPTIONS* options, const ::LUMGLLIB_LAYER* layers, NUINT count, ::LUMGLLIB_LAYER_ERROR diagnostics, void* diagnostic_context) {
+        return ::horapp_glfw_opengl_run_with_layers(options, layers, count, diagnostics, diagnostic_context);
+    }
     #endif
 }
 

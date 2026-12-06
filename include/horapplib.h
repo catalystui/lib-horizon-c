@@ -3,6 +3,10 @@
 
 #include "catalyst.h"
 
+#if defined(HORAPPLIB_GLFW_OPENGL) && HORAPPLIB_GLFW_OPENGL
+    #include "lumgllib.h"
+#endif
+
 #if defined(_WIN32)
     #if defined(HORAPPLIB_EXPORTS)
         #define HORAPPLIB_API __declspec(dllexport)
@@ -49,6 +53,9 @@ typedef struct HORAPPLIB_GLFW_OPENGL_OPTIONS {
 
 /** Runs a GLFW window with continuous OpenGL rendering until close. */
 HORAPPLIB_API CATALYST_RESULT horapp_glfw_opengl_run(const HORAPPLIB_GLFW_OPENGL_OPTIONS* options);
+
+/** Runs a GLFW/OpenGL window with ordered layers registered by its render worker. */
+HORAPPLIB_API CATALYST_RESULT horapp_glfw_opengl_run_with_layers(const HORAPPLIB_GLFW_OPENGL_OPTIONS* options, const LUMGLLIB_LAYER* layers, CATALYST_NUINT count, LUMGLLIB_LAYER_ERROR diagnostics, void* diagnostic_context);
 #endif
 
 #ifdef __cplusplus

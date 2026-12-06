@@ -22,6 +22,7 @@ Callbacks execute synchronously on the calling thread; callbacks coordinate back
 
 - [horapp_run](#horapp_run)
 - [horapp_glfw_opengl_run](#horapp_glfw_opengl_run)
+- [horapp_glfw_opengl_run_with_layers](#horapp_glfw_opengl_run_with_layers)
 
 ## Type Details
 
@@ -179,3 +180,66 @@ To build the entry, enable `CATALYST_HORIZON_BUILD_GLFW_OPENGL` and add the GLFW
 `SS` is the reported warning, error, or fatal status byte and `DD` is its detail byte.
 
 **C++ equivalent:** `glfw_opengl_run`
+
+### horapp_glfw_opengl_run_with_layers
+
+Runs the same window lifecycle with a fixed list of render layers. Horizon registers layers on the render worker before its first frame and removes them in reverse order before detaching the context. Lumen draws registered layers in registration order and handles diagnostics for their results. A recoverable layer failure does not stop later layers or hide a successfully presented frame.
+
+<span data-heading-badge="HORAPPLIB_GLFW_OPENGL" data-heading-badge-background="#b4232c" data-heading-badge-color="#ffffff" title="Requires HORAPPLIB_GLFW_OPENGL to be 1"></span>
+
+```c
+CATALYST_RESULT horapp_glfw_opengl_run_with_layers(const HORAPPLIB_GLFW_OPENGL_OPTIONS* options, const LUMGLLIB_LAYER* layers, CATALYST_NUINT count, LUMGLLIB_LAYER_ERROR diagnostics, void* diagnostic_context);
+```
+
+**Parameters:**\
+`options`: Same as [horapp_glfw_opengl_run](#horapp_glfw_opengl_run).\
+`layers`: Borrowed read-only array of Lumen layers. May be null when `count` is zero. Every draw callback must be non-null; the array and its callback context storage must remain valid throughout the call.\
+`count`: Number of elements in `layers`.\
+`diagnostics`: Optional Lumen callback for layer reports, invoked synchronously on the render worker. A layer descriptor received by the callback is valid only during that callback.\
+`diagnostic_context`: Passed unchanged to `diagnostics`; may be null if permitted by that callback.
+
+Use Lumen's layer callback contracts for drawing and diagnostics. The callbacks may not recursively operate this application or switch the renderer's OpenGL context. Treat the startup list as immutable. There are no callbacks after this call returns. Individual errors remain available to `diagnostics`; the app returns a warning for partial frames unless a later operation reports a more severe result.
+
+**Context:** `0x03`
+
+| Result | Status | Operation | Detail |
+| --- | --- | --- | --- |
+| `0x00030000` | Success | Completed the GLFW/OpenGL app | — |
+| `0xSS0301DD` | Selected dependency status | Allocate application state | Dependency detail |
+| `0xSS0302DD` | Selected dependency status | Create the monitor | Dependency detail |
+| `0xSS0303DD` | Selected dependency status | Initialize the logical window | Dependency detail |
+| `0xSS0304DD` | Selected dependency status | Create the hidden GLFW/OpenGL window | Dependency detail |
+| `0xSS0305DD` | Selected dependency status | Subscribe to close requests | Dependency detail |
+| `0xSS0306DD` | Selected dependency status | Acquire the render context loan | Dependency detail |
+| `0xSS0307DD` | Selected dependency status | Capture the process | Dependency detail |
+| `0xSS0308DD` | Selected dependency status | Create the render worker | Dependency detail |
+| `0xSS0309DD` | Selected dependency status | Start the render worker | Dependency detail |
+| `0xSS030ADD` | Selected dependency status | Pump native events and owner work | Dependency detail |
+| `0xSS030BDD` | Selected dependency status | Read the framebuffer dimensions | Dependency detail |
+| `0xSS030CDD` | Selected dependency status | Show the window after first presentation | Dependency detail |
+| `0xSS030DDD` | Selected dependency status | Wait on the owner dispatcher | Dependency detail |
+| `0xSS030EDD` | Selected dependency status | Bind the worker context | Dependency detail |
+| `0xSS030FDD` | Selected dependency status | Apply the VSync request | Dependency detail |
+| `0xSS0310DD` | Selected dependency status | Configure the frame cap | Dependency detail |
+| `0xSS0311DD` | Selected dependency status | Render and present a frame | Dependency detail |
+| `0xSS0312DD` | Selected dependency status | Wait for drawable bounds or stop | Dependency detail |
+| `0xSS0313DD` | Selected dependency status | Wait for the next frame or stop | Dependency detail |
+| `0xSS0314DD` | Selected dependency status | Detach the worker context | Dependency detail |
+| `0xSS0315DD` | Selected dependency status | Join the render worker | Dependency detail |
+| `0xSS0316DD` | Selected dependency status | Free the render thread record | Dependency detail |
+| `0xSS0317DD` | Selected dependency status | Free the captured process record | Dependency detail |
+| `0xSS0318DD` | Selected dependency status | Release the context loan | Dependency detail |
+| `0xSS0319DD` | Selected dependency status | Remove the close subscription | Dependency detail |
+| `0xSS031ADD` | Selected dependency status | Release the window | Dependency detail |
+| `0xSS031BDD` | Selected dependency status | Release the monitor | Dependency detail |
+| `0xSS031CDD` | Selected dependency status | Release the application state | Dependency detail |
+| `0x90031D00` | Buffer overflow | Check startup registry capacity | — |
+| `0xSS031EDD` | Selected dependency status | Allocate registry storage | Dependency detail |
+| `0xSS031FDD` | Selected dependency status | Register a startup layer | Dependency detail |
+| `0xC1032000` | Fatal invariant violation | Remove a registered layer | — |
+| `0xSS0321DD` | Selected dependency status | Release registry storage | Dependency detail |
+| `0xSS0322DD` | Selected dependency status | Wait until callbacks stop after a failed join | Dependency detail |
+
+`SS` and `DD` carry the same meaning as in [horapp_glfw_opengl_run](#horapp_glfw_opengl_run).
+
+**C++ equivalent:** `glfw_opengl_run_with_layers`

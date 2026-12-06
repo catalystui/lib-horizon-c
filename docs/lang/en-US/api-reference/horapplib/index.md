@@ -59,6 +59,7 @@ With composition enabled, `horapp_headless_run` captures the owner thread withou
 - [horapp_headless_request_exit](#horapp_headless_request_exit)
 - [horapp_run](#horapp_run)
 - [horapp_run_composed](#horapp_run_composed)
+- [horapp_run_composed_with_dispatcher](#horapp_run_composed_with_dispatcher)
 - [horapp_app_run_renderer_command](#horapp_app_run_renderer_command)
 - [horapp_app_get_framebuffer_size](#horapp_app_get_framebuffer_size)
 - [horapp_app_is_closing](#horapp_app_is_closing)
@@ -517,6 +518,47 @@ CATALYST_RESULT horapp_run_composed(const HORAPPLIB_COMPOSITION* composition, HO
 | `0x15`, `0x16`, `0x22` | Join/free render worker; wait for borrowed state on join failure |
 | `0x17`, `0x18`, `0x1A` | Free process; disconnect surface; close window |
 | `0x1B`, `0x1C`, `0x29` | Free state monitor, storage and optional native gate |
+
+### horapp_run_composed_with_dispatcher
+
+Runs the same composed lifecycle while executing surface binding, renderer start, each frame or command, the first-frame hook, renderer stop, and unbinding on the owner of a borrowed Core dispatcher. Window callbacks, surface connect/disconnect, and the application body keep their existing thread roles. Horizon submits one bounded callback at a time, not an event loop; no Horizon monitor or native gate is held across submission. Native callbacks use the existing gate when requested by the composition. Do not synchronously await the Horizon window owner or body from these callbacks.
+
+A dispatcher owned by another thread must remain open and actively serviced through return; Horizon never closes or frees it. If the calling window thread owns the dispatcher, Horizon polls it in the owner loop and while finishing shutdown. Do not enter the same-owner run recursively from a callback being polled by that dispatcher. Unrelated dispatcher tasks may run between Horizon callbacks; keep them finite, schedule fairly, and do not replace the active graphics binding or await a Horizon thread. If dispatch fails after binding and safe detachment cannot be confirmed, Horizon does not disconnect or destroy the borrowed native resources.
+
+<span data-heading-badge="HORAPPLIB_COMPOSITION_AVAILABLE" data-heading-badge-background="#b4232c" data-heading-badge-color="#ffffff" title="Requires HORAPPLIB_COMPOSITION_AVAILABLE to be 1"></span>
+
+```c
+CATALYST_RESULT horapp_run_composed_with_dispatcher(const HORAPPLIB_COMPOSITION* composition, struct CATTRLIB_DISPATCHER* graphics_dispatcher, HORAPPLIB_APP_RUN run, HORAPPLIB_APP_FIRST_FRAME first_frame, void* context, CATALYST_INT* exit_code);
+```
+
+**Parameters:**  
+`composition`: Borrowed initialized roles and compatible exchanged handles, as in `horapp_run_composed`.  
+`graphics_dispatcher`: A caller-owned initialized Core dispatcher with live owner and storage through return. Null selects Horizon's normal dedicated renderer path.  
+`run`: Optional application-body callback on a separate worker.  
+`first_frame`: Optional one-shot callback on the selected graphics thread after a successful first presentation and window show.  
+`context`: Borrowed shared callback data through return; callers synchronize concurrent use.  
+`exit_code`: Writable output, initialized to zero, independent of the operational Result.
+
+**C++ equivalent:** `app_run_composed_with_dispatcher`  
+**Context:** `0x15`  
+**Results:** Lifecycle failures use the same status and detail mapping as [horapp_run_composed](#horapp_run_composed), with context `0x15`.
+
+| Result | Status | Operation | Detail |
+| --- | --- | --- | --- |
+| `0x00150000` | Success | Run completed. | — |
+| `0xSS152CDD` | Core failure | Capture the window owner for comparison with the dispatcher owner. | Core detail. |
+| `0xSS152DDD` | Core failure | Free the captured thread identity. | Core detail. |
+| `0xSS152EDD` | Core failure | Poll the same-owner dispatcher before starting graphics. | Core detail. |
+| `0xSS152FDD` | Core failure | Poll the same-owner dispatcher between window iterations. | Core detail. |
+| `0xSS1530DD` | Core failure | Poll the same-owner dispatcher during shutdown. | Core detail. |
+| `0xSS1531DD` | Core failure | Wait for graphics to finish during shutdown. | Core detail. |
+| `0xSS1532DD` | Core failure | Dispatch context binding. | Core detail. |
+| `0xSS1533DD` | Core failure | Dispatch renderer startup. | Core detail. |
+| `0xSS1534DD` | Core failure | Dispatch a frame. | Core detail. |
+| `0xSS1535DD` | Core failure | Dispatch the first-frame hook. | Core detail. |
+| `0xSS1536DD` | Core failure | Dispatch an application renderer command. | Core detail. |
+| `0xSS1537DD` | Core failure | Dispatch renderer stop. | Core detail. |
+| `0xSS1538DD` | Core failure | Dispatch context detachment. | Core detail. |
 
 ### horapp_app_run_renderer_command
 

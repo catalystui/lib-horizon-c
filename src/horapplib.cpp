@@ -80,6 +80,7 @@ enum {
     HORAPP_CONTEXT_GLFW_QUICK_ON_DEMAND = 0x12,
     HORAPP_CONTEXT_GLFW_TIMING_SET = 0x13,
     HORAPP_CONTEXT_GLFW_TIMING_GET = 0x14,
+    HORAPP_CONTEXT_COMPOSED_DISPATCHER = 0x15,
     HORAPP_TARGET_PREPARE = 0x01,
     HORAPP_TARGET_SWAP = 0x02,
     HORAPP_TARGET_RETIRE = 0x03,
@@ -142,7 +143,20 @@ enum {
     HORAPP_GLFW_NATIVE_GATE_CREATE = 0x28,
     HORAPP_GLFW_NATIVE_GATE_FREE = 0x29,
     HORAPP_RENDERER_START = 0x2A,
-    HORAPP_RENDERER_STOP = 0x2B
+    HORAPP_RENDERER_STOP = 0x2B,
+    HORAPP_GRAPHICS_OWNER_CAPTURE = 0x2C,
+    HORAPP_GRAPHICS_OWNER_FREE = 0x2D,
+    HORAPP_GRAPHICS_INITIAL_POLL = 0x2E,
+    HORAPP_GRAPHICS_POLL = 0x2F,
+    HORAPP_GRAPHICS_DRAIN_POLL = 0x30,
+    HORAPP_GRAPHICS_DRAIN_WAIT = 0x31,
+    HORAPP_GRAPHICS_BIND_DISPATCH = 0x32,
+    HORAPP_GRAPHICS_START_DISPATCH = 0x33,
+    HORAPP_GRAPHICS_FRAME_DISPATCH = 0x34,
+    HORAPP_GRAPHICS_FIRST_DISPATCH = 0x35,
+    HORAPP_GRAPHICS_COMMAND_DISPATCH = 0x36,
+    HORAPP_GRAPHICS_STOP_DISPATCH = 0x37,
+    HORAPP_GRAPHICS_DETACH_DISPATCH = 0x38
 };
 
 struct RENDER_REQUEST {
@@ -158,6 +172,8 @@ struct HORAPPLIB_APP {
     void* surface;
     const HORAPPLIB_COMPOSITION* composition;
     PROCESS process;
+    DISPATCHER* graphics_dispatcher;
+    BOOL graphics_on_owner;
     THREAD render_thread;
     THREAD app_thread;
     HORAPPLIB_APP_RUN run;
@@ -248,7 +264,91 @@ static void run_render_request(HORAPPLIB_APP* app, void* renderer, RENDER_REQUES
     cattr_monitor_unlock(&app->monitor);
 }
 
-static void render_frames(HORAPPLIB_APP* app, void* renderer, RESULT* selected) {
+struct GRAPHICS_INVOCATION {
+    HORAPPLIB_APP* app;
+    void* renderer;
+    RENDER_REQUEST* request;
+    UINT width;
+    UINT height;
+    BOOL presented;
+    NUINT wait_milliseconds;
+    BOOL invoked;
+    CATALYST_RESULT result;
+};
+
+static void graphics_bind(POINTERW context) {
+    GRAPHICS_INVOCATION* call = (GRAPHICS_INVOCATION*) context;
+    native_lock(call->app);
+    call->result = call->app->composition->surface.bind(call->app->surface);
+    native_unlock(call->app);
+    call->invoked = TRUE;
+}
+
+static void graphics_start(POINTERW context) {
+    GRAPHICS_INVOCATION* call = (GRAPHICS_INVOCATION*) context;
+    const HORAPPLIB_RENDERER_ROLE* renderer = &call->app->composition->renderer;
+    native_lock(call->app);
+    call->result = renderer->start(renderer->context, call->app->surface, call->app, &call->renderer);
+    native_unlock(call->app);
+    call->invoked = TRUE;
+}
+
+static void graphics_frame(POINTERW context) {
+    GRAPHICS_INVOCATION* call = (GRAPHICS_INVOCATION*) context;
+    native_lock(call->app);
+    call->result = call->app->composition->renderer.frame(call->renderer, call->width, call->height, &call->presented, &call->wait_milliseconds);
+    native_unlock(call->app);
+    call->invoked = TRUE;
+}
+
+static void graphics_first(POINTERW context) {
+    HORAPPLIB_APP* app = ((GRAPHICS_INVOCATION*) context)->app;
+    app->first_frame(app, app->context);
+}
+
+static void graphics_command(POINTERW context) {
+    GRAPHICS_INVOCATION* call = (GRAPHICS_INVOCATION*) context;
+    run_render_request(call->app, call->renderer, call->request, call->width, call->height);
+    /* Completing the request may let its waiting body release its storage. */
+    call->invoked = TRUE;
+}
+
+static void graphics_stop(POINTERW context) {
+    GRAPHICS_INVOCATION* call = (GRAPHICS_INVOCATION*) context;
+    native_lock(call->app);
+    call->result = call->app->composition->renderer.stop(call->renderer);
+    native_unlock(call->app);
+    call->invoked = TRUE;
+}
+
+static void graphics_detach(POINTERW context) {
+    GRAPHICS_INVOCATION* call = (GRAPHICS_INVOCATION*) context;
+    native_lock(call->app);
+    call->result = call->app->composition->surface.unbind(call->app->surface);
+    native_unlock(call->app);
+    call->invoked = TRUE;
+}
+
+static BOOL graphics_dispatch(GRAPHICS_INVOCATION* call, void (*operation)(POINTERW), RESULT* selected, OPERATION_CODE code) {
+    call->invoked = FALSE;
+    DISPATCHER* dispatcher = call->app->graphics_dispatcher;
+    if (dispatcher == 0) {
+        operation(call);
+        return TRUE;
+    }
+    const RESULT submitted = cattr_dispatcher_submit(dispatcher, (POINTERX) operation, call, TRUE, CATALYST_NUINT_MAX);
+    const BOOL completed = record_step(selected, &submitted, code);
+    if (!completed && !call->invoked && call->request != 0) {
+        cattr_monitor_lock(&call->app->monitor);
+        call->request->result = submitted;
+        call->request->completed = TRUE;
+        cattr_monitor_notify_all(&call->app->monitor);
+        cattr_monitor_unlock(&call->app->monitor);
+    }
+    return completed;
+}
+
+static void render_frames(HORAPPLIB_APP* app, GRAPHICS_INVOCATION* call, RESULT* selected) {
     for (;;) {
         cattr_monitor_lock(&app->monitor);
         CATALYST_RESULT step = cattr_monitor_wait(&app->monitor, CATALYST_NUINT_MAX, render_ready_to_step, app);
@@ -267,29 +367,32 @@ static void render_frames(HORAPPLIB_APP* app, void* renderer, RESULT* selected) 
         cattr_monitor_unlock(&app->monitor);
         if (!record_step(selected, &step, HORAPP_GLFW_WORKER_READY_WAIT)) return;
         if (notify_first) {
-            app->first_frame(app, app->context);
+            if (!graphics_dispatch(call, graphics_first, selected, HORAPP_GRAPHICS_FIRST_DISPATCH)) return;
             continue;
         }
         if (stop) return;
+        call->width = width;
+        call->height = height;
         if (request != 0) {
-            run_render_request(app, renderer, request, width, height);
+            call->request = request;
+            const BOOL completed = graphics_dispatch(call, graphics_command, selected, HORAPP_GRAPHICS_COMMAND_DISPATCH);
+            call->request = 0;
+            if (!completed) return;
             continue;
         }
 
-        BOOL presented = FALSE;
-        NUINT wait_milliseconds = 0;
-        native_lock(app);
-        step = app->composition->renderer.frame(renderer, width, height, &presented, &wait_milliseconds);
-        native_unlock(app);
-        if (!role_step(app, selected, &step, HORAPP_GLFW_FRAME)) return;
-        if (presented) {
+        call->presented = FALSE;
+        call->wait_milliseconds = 0;
+        if (!graphics_dispatch(call, graphics_frame, selected, HORAPP_GRAPHICS_FRAME_DISPATCH)) return;
+        if (!role_step(app, selected, &call->result, HORAPP_GLFW_FRAME)) return;
+        if (call->presented) {
             cattr_monitor_lock(&app->monitor);
-            publish_first_present_locked(app, presented);
+            publish_first_present_locked(app, call->presented);
             cattr_monitor_unlock(&app->monitor);
         }
-        if (wait_milliseconds != 0) {
+        if (call->wait_milliseconds != 0) {
             cattr_monitor_lock(&app->monitor);
-            step = cattr_monitor_wait(&app->monitor, wait_milliseconds, render_has_work, app);
+            step = cattr_monitor_wait(&app->monitor, call->wait_milliseconds, render_has_work, app);
             cattr_monitor_unlock(&app->monitor);
             if (step.status != STATUS_CODE_ERROR_TIMEOUT && !record_step(selected, &step, HORAPP_GLFW_WORKER_PACE_WAIT)) return;
         }
@@ -298,31 +401,29 @@ static void render_frames(HORAPPLIB_APP* app, void* renderer, RESULT* selected) 
 
 static void render_worker(POINTERW context) {
     HORAPPLIB_APP* app = (HORAPPLIB_APP*) context;
-    const HORAPPLIB_COMPOSITION* roles = app->composition;
     RESULT selected(STATUS_CODE_SUCCESS, HORAPP_CONTEXT_COMPOSED, 0, 0);
-    native_lock(app);
-    CATALYST_RESULT step = roles->surface.bind(app->surface);
-    native_unlock(app);
-    if (role_step(app, &selected, &step, HORAPP_GLFW_CONTEXT_BIND)) {
-        void* renderer;
-        native_lock(app);
-        step = roles->renderer.start(roles->renderer.context, app->surface, app, &renderer);
-        native_unlock(app);
-        if (role_step(app, &selected, &step, HORAPP_RENDERER_START)) {
+    GRAPHICS_INVOCATION call = GRAPHICS_INVOCATION();
+    call.app = app;
+    const BOOL bind_dispatched = graphics_dispatch(&call, graphics_bind, &selected, HORAPP_GRAPHICS_BIND_DISPATCH);
+    const BOOL bound = call.invoked && role_step(app, &selected, &call.result, HORAPP_GLFW_CONTEXT_BIND) ? TRUE : FALSE;
+    if (bind_dispatched && bound) {
+        const BOOL start_dispatched = graphics_dispatch(&call, graphics_start, &selected, HORAPP_GRAPHICS_START_DISPATCH);
+        const BOOL started = call.invoked && role_step(app, &selected, &call.result, HORAPP_RENDERER_START) ? TRUE : FALSE;
+        if (start_dispatched && started) {
             cattr_monitor_lock(&app->monitor);
             app->renderer_ready = TRUE;
             cattr_monitor_notify_all(&app->monitor);
             cattr_monitor_unlock(&app->monitor);
-            render_frames(app, renderer, &selected);
-            native_lock(app);
-            step = roles->renderer.stop(renderer);
-            native_unlock(app);
-            role_step(app, &selected, &step, HORAPP_RENDERER_STOP);
+            render_frames(app, &call, &selected);
         }
-        native_lock(app);
-        step = roles->surface.unbind(app->surface);
-        native_unlock(app);
-        if (!role_step(app, &selected, &step, HORAPP_GLFW_CONTEXT_DETACH)) app->surface_detach_failed = TRUE;
+        if (started) {
+            graphics_dispatch(&call, graphics_stop, &selected, HORAPP_GRAPHICS_STOP_DISPATCH);
+            if (call.invoked) role_step(app, &selected, &call.result, HORAPP_RENDERER_STOP);
+        }
+    }
+    if (bound) {
+        graphics_dispatch(&call, graphics_detach, &selected, HORAPP_GRAPHICS_DETACH_DISPATCH);
+        if (!call.invoked || !role_step(app, &selected, &call.result, HORAPP_GLFW_CONTEXT_DETACH)) app->surface_detach_failed = TRUE;
     }
 
     cattr_monitor_lock(&app->monitor);
@@ -354,6 +455,18 @@ static BOOL start_composed(HORAPPLIB_APP* app, RESULT* selected) {
     step = cattr_process_current(&app->process);
     if (!record_step(selected, &step, HORAPP_GLFW_PROCESS_CAPTURE)) return FALSE;
     app->process_captured = TRUE;
+    if (app->graphics_dispatcher != 0) {
+        THREAD owner;
+        step = cattr_thread_current(&owner, &app->process);
+        if (!record_step(selected, &step, HORAPP_GRAPHICS_OWNER_CAPTURE)) return FALSE;
+        app->graphics_on_owner = cattr_thread_equals(&owner, app->graphics_dispatcher->thread);
+        step = cattr_thread_free(&owner);
+        if (!record_step(selected, &step, HORAPP_GRAPHICS_OWNER_FREE)) return FALSE;
+        if (app->graphics_on_owner) {
+            step = cattr_dispatcher_poll(app->graphics_dispatcher);
+            if (!record_step(selected, &step, HORAPP_GRAPHICS_INITIAL_POLL)) return FALSE;
+        }
+    }
     step = cattr_thread_create(&app->render_thread, &app->process, (POINTERX) render_worker, app);
     if (!record_step(selected, &step, HORAPP_GLFW_THREAD_CREATE)) return FALSE;
     app->render_created = TRUE;
@@ -470,6 +583,10 @@ static void run_owner(HORAPPLIB_APP* app, RESULT* selected) {
         }
 
         if (shown) run_owner_request(app);
+        if (app->graphics_on_owner) {
+            step = cattr_dispatcher_poll(app->graphics_dispatcher);
+            if (!record_step(selected, &step, HORAPP_GRAPHICS_POLL)) return;
+        }
         step = window->wait(app->window, 4);
         if (step.status != STATUS_CODE_ERROR_TIMEOUT && !role_step(app, selected, &step, HORAPP_GLFW_OWNER_WAIT)) return;
     }
@@ -494,10 +611,30 @@ static void wait_for_borrowed_callbacks(HORAPPLIB_APP* app, RESULT* selected, BO
     }
 }
 
+static void drain_owner_graphics(HORAPPLIB_APP* app, RESULT* selected) {
+    for (;;) {
+        cattr_monitor_lock(&app->monitor);
+        const BOOL finished = render_has_finished(app);
+        cattr_monitor_unlock(&app->monitor);
+        if (finished) return;
+
+        RESULT step = cattr_dispatcher_poll(app->graphics_dispatcher);
+        record_step(selected, &step, HORAPP_GRAPHICS_DRAIN_POLL);
+        if (step.status == STATUS_CODE_SUCCESS) continue;
+        cattr_monitor_lock(&app->monitor);
+        step = cattr_monitor_wait(&app->monitor, 1, render_has_finished, app);
+        cattr_monitor_unlock(&app->monitor);
+        if (step.status != STATUS_CODE_ERROR_TIMEOUT) record_step(selected, &step, HORAPP_GRAPHICS_DRAIN_WAIT);
+    }
+}
+
 static void release_composed(HORAPPLIB_APP* app, RESULT* selected, INT* exit_code) {
     CATALYST_RESULT step;
     BOOL retained = FALSE;
-    if (app->render_started) stop_app(app);
+    if (app->render_started) {
+        stop_app(app);
+        if (app->graphics_on_owner) drain_owner_graphics(app, selected);
+    }
     if (app->app_started) {
         step = cattr_thread_wait(&app->app_thread);
         record_step(selected, &step, HORAPP_GLFW_QUICK_THREAD_JOIN);
@@ -553,7 +690,7 @@ static void release_composed(HORAPPLIB_APP* app, RESULT* selected, INT* exit_cod
     }
 }
 
-static CATALYST_RESULT run_composed(const HORAPPLIB_COMPOSITION* composition, HORAPPLIB_APP_RUN run, HORAPPLIB_APP_FIRST_FRAME first_frame, void* context, CATALYST_INT* exit_code, CONTEXT_CODE method, BOOL built_in_adapter, BOOL on_demand) {
+static CATALYST_RESULT run_composed(const HORAPPLIB_COMPOSITION* composition, DISPATCHER* graphics_dispatcher, HORAPPLIB_APP_RUN run, HORAPPLIB_APP_FIRST_FRAME first_frame, void* context, CATALYST_INT* exit_code, CONTEXT_CODE method, BOOL built_in_adapter, BOOL on_demand) {
     *exit_code = 0;
     RESULT selected(STATUS_CODE_SUCCESS, method, 0, 0);
     POINTERW memory;
@@ -563,6 +700,7 @@ static CATALYST_RESULT run_composed(const HORAPPLIB_COMPOSITION* composition, HO
     HORAPPLIB_APP initialized = HORAPPLIB_APP();
     *app = initialized;
     app->composition = composition;
+    app->graphics_dispatcher = graphics_dispatcher;
     app->run = run;
     app->first_frame = first_frame;
     app->context = context;
@@ -574,7 +712,11 @@ static CATALYST_RESULT run_composed(const HORAPPLIB_COMPOSITION* composition, HO
 }
 
 CATALYST_RESULT horapp_run_composed(const HORAPPLIB_COMPOSITION* composition, HORAPPLIB_APP_RUN run, HORAPPLIB_APP_FIRST_FRAME first_frame, void* context, CATALYST_INT* exit_code) {
-    return run_composed(composition, run, first_frame, context, exit_code, HORAPP_CONTEXT_COMPOSED, FALSE, FALSE);
+    return run_composed(composition, 0, run, first_frame, context, exit_code, HORAPP_CONTEXT_COMPOSED, FALSE, FALSE);
+}
+
+CATALYST_RESULT horapp_run_composed_with_dispatcher(const HORAPPLIB_COMPOSITION* composition, struct CATTRLIB_DISPATCHER* graphics_dispatcher, HORAPPLIB_APP_RUN run, HORAPPLIB_APP_FIRST_FRAME first_frame, void* context, CATALYST_INT* exit_code) {
+    return run_composed(composition, graphics_dispatcher, run, first_frame, context, exit_code, HORAPP_CONTEXT_COMPOSED_DISPATCHER, FALSE, FALSE);
 }
 
 struct RENDER_WAIT {
@@ -991,7 +1133,7 @@ static CATALYST_RESULT glfw_opengl_run(const HORAPPLIB_GLFW_OPENGL_OPTIONS* opti
 
     HORAPPLIB_COMPOSITION roles = glfw_roles(&adapter);
     if (quick_run != 0) roles.serialize_native = TRUE;
-    return run_composed(&roles, quick_run != 0 ? glfw_run_callback : 0, first_frame != 0 ? glfw_first_frame_callback : 0, &adapter, exit_code, method, TRUE, on_demand);
+    return run_composed(&roles, 0, quick_run != 0 ? glfw_run_callback : 0, first_frame != 0 ? glfw_first_frame_callback : 0, &adapter, exit_code, method, TRUE, on_demand);
 }
 
 CATALYST_RESULT horapp_glfw_opengl_run(const HORAPPLIB_GLFW_OPENGL_OPTIONS* options) {

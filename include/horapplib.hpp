@@ -26,6 +26,10 @@ namespace catalyst {
         return ::horapp_run_composed(composition, run, first_frame, context, exit_code);
     }
 
+    inline RESULT app_run_composed_with_dispatcher(const APP_COMPOSITION* composition, ::CATTRLIB_DISPATCHER* graphics_dispatcher, APP_RUN run, APP_FIRST_FRAME first_frame, void* context, INT* exit_code) {
+        return ::horapp_run_composed_with_dispatcher(composition, graphics_dispatcher, run, first_frame, context, exit_code);
+    }
+
     inline RESULT app_run_renderer_command(APP* app, APP_RENDER_COMMAND command, void* context) {
         return ::horapp_app_run_renderer_command(app, command, context);
     }

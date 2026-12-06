@@ -42,6 +42,7 @@ HORAPPLIB_API CATALYST_RESULT horapp_run(const HORAPPLIB_LIFECYCLE* lifecycle, v
 
 /** Identifies a running composed application for its borrowed callbacks. */
 typedef struct HORAPPLIB_APP HORAPPLIB_APP;
+struct CATTRLIB_DISPATCHER;
 
 typedef CATALYST_INT (*HORAPPLIB_APP_RUN)(HORAPPLIB_APP* app, void* context);
 typedef void (*HORAPPLIB_APP_FIRST_FRAME)(HORAPPLIB_APP* app, void* context);
@@ -86,6 +87,9 @@ typedef struct HORAPPLIB_COMPOSITION {
 
 /** Runs the supplied roles with owner, renderer, and optional application workers. */
 HORAPPLIB_API CATALYST_RESULT horapp_run_composed(const HORAPPLIB_COMPOSITION* composition, HORAPPLIB_APP_RUN run, HORAPPLIB_APP_FIRST_FRAME first_frame, void* context, CATALYST_INT* exit_code);
+
+/** Runs a composed application with graphics on a borrowed Core dispatcher. */
+HORAPPLIB_API CATALYST_RESULT horapp_run_composed_with_dispatcher(const HORAPPLIB_COMPOSITION* composition, struct CATTRLIB_DISPATCHER* graphics_dispatcher, HORAPPLIB_APP_RUN run, HORAPPLIB_APP_FIRST_FRAME first_frame, void* context, CATALYST_INT* exit_code);
 
 /** Runs an application-body command synchronously between render frames. */
 HORAPPLIB_API CATALYST_RESULT horapp_app_run_renderer_command(HORAPPLIB_APP* app, HORAPPLIB_RENDER_COMMAND command, void* context);

@@ -35,4 +35,17 @@ if(NOT TARGET Catalyst::catalyst)
     message(FATAL_ERROR "Horizon requires the Core target Catalyst::catalyst.")
 endif()
 
-# Module targets and their specific Core dependencies will be defined here.
+add_library(horapplib_static STATIC)
+add_library(horapplib_shared SHARED)
+configure_target(
+    NAME horapp
+    TARGETS horapplib_static horapplib_shared
+    SOURCES src/horapplib.cpp
+)
+foreach(TARGET_NAME horapplib_static horapplib_shared)
+    target_include_directories(${TARGET_NAME} PUBLIC "${PROJECT_SOURCE_DIR}/include")
+    target_link_libraries(${TARGET_NAME} PUBLIC Catalyst::catalyst)
+endforeach()
+target_compile_definitions(horapplib_shared PRIVATE HORAPPLIB_EXPORTS INTERFACE HORAPPLIB_USE_DLL)
+add_library(Catalyst::horapp_static ALIAS horapplib_static)
+add_library(Catalyst::horapp_shared ALIAS horapplib_shared)

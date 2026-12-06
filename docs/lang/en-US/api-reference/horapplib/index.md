@@ -136,7 +136,7 @@ CATALYST_RESULT horapp_glfw_opengl_run(const HORAPPLIB_GLFW_OPENGL_OPTIONS* opti
 **Parameters:**\
 `options`: Non-null pointer to options. The options and title storage must remain valid throughout the call. Call on the Linux x64 GLFW owner thread with a real display and do not call from a Crystal event callback.
 
-The application returns without showing the window if the initial framebuffer cannot be presented. During later iterations, a minimized framebuffer or a frame that is not yet due is not a failure. Horizon waits briefly on the window dispatcher at those points before asking Crystal and Lumen to continue. VSync warnings are retained without stopping the frame loop; more severe failures supersede warnings.
+The application returns without showing the window if the initial framebuffer cannot be presented. During later iterations, a minimized framebuffer or a frame that is not yet due is not a failure. Horizon uses Lumen’s remaining frame time to wait on the window dispatcher, capped at four milliseconds so lower frame rates do not delay native event processing. VSync warnings are retained without stopping the frame loop; more severe failures supersede warnings.
 
 To build the entry, enable `CATALYST_HORIZON_BUILD_GLFW_OPENGL` and add the GLFW-enabled Crystal and OpenGL-enabled Lumen projects before Horizon. The resulting CMake target defines `HORAPPLIB_GLFW_OPENGL` for consumers. This entry is available only for Linux x64 with OpenGL-capable GLFW.
 

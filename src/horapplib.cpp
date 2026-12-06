@@ -170,6 +170,18 @@ static CATALYST_RESULT glfw_opengl_show_window(void* context) {
     return crywn_window_show(app->window);
 }
 
+static NUINT glfw_opengl_wait_milliseconds(const LUMGLLIB_RENDERER* renderer) {
+    // Keep native event latency bounded independently of the render rate.
+    const ULONG maximum = 4;
+    if (renderer->wait_ticks == 0) return (NUINT) maximum;
+    const ULONG frequency = renderer->tick_frequency;
+    const ULONG ticksPerMillisecond = frequency / (ULONG) 1000 + (frequency % (ULONG) 1000 != 0 ? (ULONG) 1 : (ULONG) 0);
+    if (ticksPerMillisecond == 0) return 1;
+    const ULONG milliseconds = renderer->wait_ticks / ticksPerMillisecond;
+    if (milliseconds > maximum) return (NUINT) maximum;
+    return milliseconds != 0 ? (NUINT) milliseconds : 1;
+}
+
 static CATALYST_RESULT glfw_opengl_run_frames(void* context) {
     GLFW_OPENGL_APP* app = (GLFW_OPENGL_APP*) context;
     DISPATCHER* dispatcher = crywn_window_get_dispatcher(app->window);
@@ -183,7 +195,7 @@ static CATALYST_RESULT glfw_opengl_run_frames(void* context) {
         if (!record_step(&selected, &step, HORAPP_OPERATION_WAIT_FOR_CLOSE)) break;
         if (step.status == STATUS_CODE_SUCCESS_NOOP) {
             /* Lumen owns the frame deadline; yield instead of spinning until its next check. */
-            step = cattr_dispatcher_wait(dispatcher, 1);
+            step = cattr_dispatcher_wait(dispatcher, glfw_opengl_wait_milliseconds(&app->renderer));
             if (step.status != STATUS_CODE_ERROR_TIMEOUT && !record_step(&selected, &step, HORAPP_OPERATION_WAIT_FOR_CLOSE)) break;
         }
     }
